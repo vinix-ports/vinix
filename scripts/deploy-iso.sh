@@ -24,7 +24,7 @@
 #   --inspect-creation=TAG  inspect the GitHub release for a pending creation record
 #   --verify-creation=TAG  verify the local assets for a pending creation record as JSON
 #   --package-review=DIR  require a reviewed package plan (amd64.json or arm64.json) for each target
-#   --ports-inputs=DIR  use prepared Vinix ports images and X11 bundles from DIR/{amd64,arm64}
+#   --ports-inputs=DIR  prepared Vinix ports inputs (default: build-release/ports-inputs)
 #   --whats-new=FILE   what changed since the previous release, in Markdown; it
 #                      heads the release notes. Required to publish or prepare:
 #                      "## What's new since TAG" sections ending in a link to
@@ -32,11 +32,10 @@
 #   --yes              publish without asking
 #   --repo=OWNER/NAME  GitHub.com repository (default: the repository gh discovers)
 #
-# The images are built from a clean checkout of REF in build-release/work/src,
-# so uncommitted changes in this tree never end up in a release. What is not
-# source -- the Alpine package layers the arm64 desktop is assembled from,
-# ui2, the V compiler -- comes from this checkout and the environment, as for
-# the regular build scripts; set V to pick a compiler.
+# The images use the kernel from a clean checkout of REF in build-release/work/src
+# and prepared initramfs and X11 artifacts from the signed Vinix ports feed.
+# The inputs bind each architecture to the selected source and release tag.
+# Set V to pick the compiler for the kernel and release tools.
 # Only one release may use a checkout's build-release workspace at a time.
 # VINIX_IOS_RELEASE_RUNTIME may retain a previously published optional runtime.
 # Set VINIX_IOS_RELEASE_RUNTIME_SHA256 and VINIX_IOS_RELEASE_RUNTIME_ORIGIN too;
@@ -75,7 +74,7 @@ PREPARED_REVIEW=''
 ASSUME_YES=0
 REPO=''
 PACKAGE_REVIEW=''
-PORTS_INPUTS=''
+PORTS_INPUTS="$SCRIPT_DIR/build-release/ports-inputs"
 WHATS_NEW=''
 WHATS_NEW_TEXT=''
 RESUME_DRAFT=''
@@ -246,6 +245,8 @@ done
 if [ "$post_build" -eq 1 ]; then
     [ "$BUILD_OPTIONS" -eq 0 ] || die "build options cannot be used with verification, publication or recovery"
 else
+    [ -d "$PORTS_INPUTS" ] ||
+        die "prepared Vinix ports inputs are missing at $PORTS_INPUTS (select their directory with --ports-inputs=DIR)"
     need curl clang ld.lld xorriso rsync mformat mmd mcopy
     COMMIT="$(git rev-parse --verify "$REF^{commit}")" || die "no such commit: $REF"
     SHORT="$(git rev-parse --short=10 "$COMMIT")"
@@ -255,7 +256,6 @@ else
 fi
 
 WORK="$SCRIPT_DIR/build-release/work"
-CACHE="$SCRIPT_DIR/build-release/cache"
 SRC="$WORK/src"
 mkdir -p "$WORK"
 . "$SCRIPT_DIR/build-support/find-v.sh"
@@ -677,40 +677,25 @@ if [ -n "$WHATS_NEW_TEXT" ]; then
         die "--whats-new must link the source comparison with this release, ending in ...$TAG)"
 fi
 OUT="$SCRIPT_DIR/build-release/$TAG"
-mkdir -p "$OUT" "$CACHE"
+step "Checking the prepared Vinix ports inputs"
+build_release_assets
+for arch in "${arch_list[@]}"; do
+    case "$arch" in
+        x86_64) arch=amd64 ;;
+        aarch64) arch=arm64 ;;
+    esac
+    input="$PORTS_INPUTS/$arch"
+    [ -f "$input/SHA256SUMS" ] || die "missing Vinix ports input manifest $input/SHA256SUMS"
+    "$ASSET_WORK/release-assets" check-upload-sizes "$input" "vinix-x11-$arch.tar.gz"
+    cp "$input/SHA256SUMS" "$ASSET_WORK/$arch-ports.sha256"
+    "$ASSET_WORK/release-assets" check-ports-inputs "$input" \
+        "$ASSET_WORK/$arch-ports.sha256" "$arch" "$COMMIT" "${VINIX_RELEASE-$TAG}"
+done
 
-UI2_SOURCE=''
-if [ -n "$PORTS_INPUTS" ]; then
-    step "Checking the prepared Vinix ports inputs"
-    build_release_assets
-    for arch in "${arch_list[@]}"; do
-        case "$arch" in
-            x86_64) arch=amd64 ;;
-            aarch64) arch=arm64 ;;
-        esac
-        input="$PORTS_INPUTS/$arch"
-        cp "$input/SHA256SUMS" "$ASSET_WORK/$arch-ports.sha256"
-        "$ASSET_WORK/release-assets" check-ports-inputs "$input" \
-            "$ASSET_WORK/$arch-ports.sha256" "$arch" "$COMMIT" "${VINIX_RELEASE-$TAG}"
-    done
-elif [ -n "${VINIX_UI2_SOURCE:-}" ]; then
-    UI2_SOURCE="$VINIX_UI2_SOURCE"
-elif [ -f "$SCRIPT_DIR/../ui2/v.mod" ]; then
-    UI2_SOURCE="$(cd "$SCRIPT_DIR/../ui2" && pwd)"
-else
-    UI2_SOURCE="$SCRIPT_DIR/third_party/ui2"
-fi
-if [ -z "$PORTS_INPUTS" ]; then
-    [ -f "$UI2_SOURCE/v.mod" ] || die "ui2 not found at $UI2_SOURCE; clone it: git clone https://github.com/vlang/ui2 third_party/ui2"
-fi
-
+mkdir -p "$OUT"
 echo "Release $TAG from $SHORT ($(git log -1 --format=%s "$COMMIT"))"
 echo "  V:   $V ($("$V" version 2>/dev/null || echo 'version unknown'))"
-if [ -n "$PORTS_INPUTS" ]; then
-    echo "  ports inputs: $PORTS_INPUTS"
-else
-    echo "  ui2: $UI2_SOURCE"
-fi
+echo "  ports inputs: $PORTS_INPUTS"
 echo "  out: $OUT"
 
 # Freeze the expected selection before building. The receipt tool belongs to
@@ -796,17 +781,6 @@ BUNDLES=()
 
 # ── amd64 ──────────────────────────────────────────────────────────────────
 
-# The desktops are assembled from package layers built by their own scripts.
-# They hold Alpine's and upstream binaries rather than Vinix source, so this
-# checkout's copies are used as they are.
-layer_missing=0
-check_layer() {
-    if [ ! -e "$1" ]; then
-        echo "  missing: $1 (build it with $2)" >&2
-        layer_missing=1
-    fi
-}
-
 stage_ports_bundle() {
     local arch="$1" bundle="vinix-x11-$1.tar.gz" input="$PORTS_INPUTS/$1"
     install -m644 "$input/$bundle" "$input/$bundle.sha256" "$OUT/"
@@ -817,31 +791,14 @@ stage_ports_bundle() {
 
 if [ "$BUILD_AMD64" -eq 1 ]; then
     step "Building the amd64 image"
-    if [ -n "$PORTS_INPUTS" ]; then
-        VINIX_AMD64_BUILD_DIR="$SRC/build-amd64-kernel" \
-            "$SRC/scripts/build-amd64.sh" --no-userland --no-iso
-        VINIX_AMD64_KERNEL="$SRC/build-amd64-kernel/bin/vinix" \
-        VINIX_AMD64_INITRAMFS="$PORTS_INPUTS/amd64/initramfs.tar" \
-        VINIX_AMD64_ISO="$OUT/vinix-amd64.iso" \
-        VINIX_AMD64_ISO_BUILD_DIR="$WORK/amd64-iso" \
-            "$SRC/build-support/build-amd64-iso.sh"
-        stage_ports_bundle amd64
-    else
-        for layer in x11 network-tools; do
-            check_layer "$SCRIPT_DIR/build-amd64-$layer/staging" "./build-$layer-amd64.sh"
-        done
-        [ "$layer_missing" -eq 0 ] || die "build the missing layers in $SCRIPT_DIR first"
-        rm -f "$OUT/vinix-amd64.iso"
-        VINIX_UI2_SOURCE="$UI2_SOURCE" \
-        VINIX_AMD64_X11_STAGING="$SCRIPT_DIR/build-amd64-x11/staging" \
-        VINIX_AMD64_NETWORK_TOOLS_STAGING="$SCRIPT_DIR/build-amd64-network-tools/staging" \
-        VINIX_AMD64_DESKTOP_BUILD_DIR="$WORK/amd64-desktop" \
-        VINIX_AMD64_USERLAND_BUILD_DIR="$CACHE/amd64-userland" \
-        VINIX_AMD64_BUILD_DIR="$SRC/build-amd64-kernel" \
-        VINIX_AMD64_DESKTOP_ISO="$OUT/vinix-amd64.iso" \
-        VINIX_AMD64_X11_BUNDLE="$OUT/vinix-x11-amd64.tar.gz" \
-            "$SRC/scripts/build-desktop-amd64.sh"
-    fi
+    VINIX_AMD64_BUILD_DIR="$SRC/build-amd64-kernel" \
+        "$SRC/scripts/build-amd64.sh" --no-userland --no-iso
+    VINIX_AMD64_KERNEL="$SRC/build-amd64-kernel/bin/vinix" \
+    VINIX_AMD64_INITRAMFS="$PORTS_INPUTS/amd64/initramfs.tar" \
+    VINIX_AMD64_ISO="$OUT/vinix-amd64.iso" \
+    VINIX_AMD64_ISO_BUILD_DIR="$WORK/amd64-iso" \
+        "$SRC/build-support/build-amd64-iso.sh"
+    stage_ports_bundle amd64
     [ -f "$OUT/vinix-amd64.iso" ] || die "the amd64 build made no ISO"
     [ -s "$OUT/vinix-x11-amd64.tar.gz.sha256" ] || die "the amd64 build made no X11 bundle"
     IMAGES+=("$OUT/vinix-amd64.iso")
@@ -852,46 +809,18 @@ fi
 
 if [ "$BUILD_ARM64" -eq 1 ]; then
     step "Building the arm64 image"
-    ARM64_INITRAMFS="$WORK/arm64-initramfs-desktop.tar"
-    ARM64_IOS_SDK="$SCRIPT_DIR/build-aarch64-userland/staging"
-    if [ -n "$PORTS_INPUTS" ]; then
-        ARM64_INITRAMFS="$PORTS_INPUTS/arm64/initramfs.tar"
-        VINIX_AARCH64_BUILD_DIR="$SRC/build-arm64-kernel" \
-            "$SRC/scripts/build-aarch64.sh" --no-userland --no-iso
-        stage_ports_bundle arm64
-        if [ -z "${VINIX_IOS_RELEASE_RUNTIME:-}" ]; then
-            ARM64_IOS_SDK="$ASSET_WORK/ios-sdk"
-            mkdir "$ARM64_IOS_SDK"
-            tar -xf "$ARM64_INITRAMFS" -C "$ARM64_IOS_SDK" \
-                ./usr/include ./usr/lib/gcc/aarch64-linux-musl \
-                ./usr/lib/libc.a ./usr/lib/libm.a \
-                ./usr/lib/crt1.o ./usr/lib/crti.o ./usr/lib/crtn.o
-        fi
-    else
-        check_layer "$SCRIPT_DIR/build-support/init-aarch64/initramfs.tar" ./scripts/build-aarch64.sh
-        check_layer "$SCRIPT_DIR/build-aarch64-userland/staging" ./scripts/build-aarch64.sh
-        check_layer "$SCRIPT_DIR/build-aarch64-x11/staging" ./scripts/build-x11-aarch64.sh
-        check_layer "$SCRIPT_DIR/build-aarch64-network-tools/staging" ./scripts/build-network-tools-aarch64.sh
-        [ "$layer_missing" -eq 0 ] || die "build the missing layers in $SCRIPT_DIR first"
-
-        mkdir -p "$SRC/build-support/init-aarch64"
-        ln -sf "$SCRIPT_DIR/build-support/init-aarch64/initramfs.tar" \
-            "$SRC/build-support/init-aarch64/initramfs.tar"
-
-        # Kernel generators resolve ../tests and ../build-support beside their
-        # build directory. Keep both builds inside the clean release checkout.
-        VINIX_AARCH64_BUILD_DIR="$SRC/build-arm64-kernel" \
-            "$SRC/scripts/build-aarch64.sh" --no-userland --no-iso
-
-        VINIX_UI2_SOURCE="$UI2_SOURCE" \
-        VINIX_AARCH64_USERLAND_BUILD_DIR="$SCRIPT_DIR/build-aarch64-userland" \
-        VINIX_AARCH64_APP_CACHE="$CACHE/arm64-desktop-apps" \
-        VINIX_NETWORK_TOOLS_STAGING="$SCRIPT_DIR/build-aarch64-network-tools/staging" \
-        VINIX_X11_STAGING="$SCRIPT_DIR/build-aarch64-x11/staging" \
-        VINIX_GPU_SYSROOT="$SCRIPT_DIR/build-aarch64-x11/sysroot" \
-        VINIX_DESKTOP_INITRAMFS="$ARM64_INITRAMFS" \
-        VINIX_X11_BUNDLE="$OUT/vinix-x11-arm64.tar.gz" \
-            "$SRC/scripts/build-desktop-aarch64.sh" --compact-initramfs
+    ARM64_INITRAMFS="$PORTS_INPUTS/arm64/initramfs.tar"
+    # Kernel generators find the tests and build support beside the build directory.
+    VINIX_AARCH64_BUILD_DIR="$SRC/build-arm64-kernel" \
+        "$SRC/scripts/build-aarch64.sh" --no-userland --no-iso
+    stage_ports_bundle arm64
+    if [ -z "${VINIX_IOS_RELEASE_RUNTIME:-}" ]; then
+        ARM64_IOS_SDK="$ASSET_WORK/ios-sdk"
+        mkdir "$ARM64_IOS_SDK"
+        tar -xf "$ARM64_INITRAMFS" -C "$ARM64_IOS_SDK" \
+            ./usr/include ./usr/lib/gcc/aarch64-linux-musl \
+            ./usr/lib/libc.a ./usr/lib/libm.a \
+            ./usr/lib/crt1.o ./usr/lib/crti.o ./usr/lib/crtn.o
     fi
     [ -s "$OUT/vinix-x11-arm64.tar.gz.sha256" ] || die "the arm64 build made no X11 bundle"
     BUNDLES+=("$OUT/vinix-x11-arm64.tar.gz" "$OUT/vinix-x11-arm64.tar.gz.sha256")
@@ -928,13 +857,11 @@ if [ "$BUILD_ARM64" -eq 1 ]; then
     IMAGES+=("$OUT/vinix-arm64.iso")
 fi
 
-if [ -n "$PORTS_INPUTS" ]; then
-    for manifest in "$ASSET_WORK"/*-ports.sha256; do
-        arch="${manifest##*/}"
-        arch="${arch%-ports.sha256}"
-        "$ASSET_WORK/release-assets" check "$PORTS_INPUTS/$arch" "$manifest"
-    done
-fi
+for manifest in "$ASSET_WORK"/*-ports.sha256; do
+    arch="${manifest##*/}"
+    arch="${arch%-ports.sha256}"
+    "$ASSET_WORK/release-assets" check "$PORTS_INPUTS/$arch" "$manifest"
+done
 
 [ "${#IMAGES[@]}" -gt 0 ] || die "nothing was built"
 ASSET_DIRECTORY="$OUT"
@@ -1091,19 +1018,10 @@ describe_boot() {
             echo
         fi
     fi
-    if [ -n "$PORTS_INPUTS" ]; then
-        echo "The desktop packages come from the Vinix ports repository."
-        echo "Use \`pkg install x11\` to install the signed X11 packages. The X11 overlays"
-        echo "are also available as \`vinix-x11-*.tar.gz\` assets."
-        echo "The first launch on arm64 offers the prebuilt \`vinix-ios-runtime-arm64\`."
-    else
-        echo "Optional apps offered by legacy setup use \`pkg install\` and need networking."
-        echo "Vinix drives VirtIO and Intel e1000 cards. The images leave out"
-        echo "X11: the first graphical Linux application brings it, from the"
-        echo "\`vinix-x11-*.tar.gz\` files of this release. Python is a \`pkg install python3\`"
-        echo "away; the V compiler and Oh My Zsh are left out too. The iOS runtime the first"
-        echo "launch offers on arm64 is \`vinix-ios-runtime-arm64\`, prebuilt."
-    fi
+    echo "The desktop packages come from the Vinix ports repository."
+    echo "Use \`pkg install x11\` to install the signed X11 packages. The X11 overlays"
+    echo "are also available as \`vinix-x11-*.tar.gz\` assets."
+    echo "The first launch on arm64 offers the prebuilt \`vinix-ios-runtime-arm64\`."
     if [ "$BUILD_ARM64" -eq 1 ] && [ -n "${VINIX_IOS_RELEASE_RUNTIME:-}" ]; then
         echo
         echo "The optional iOS runtime is retained from $VINIX_IOS_RELEASE_RUNTIME_ORIGIN."

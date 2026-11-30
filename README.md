@@ -1193,15 +1193,24 @@ procedure, expected log lines, and failure diagnosis.
 
 ### Release images
 
-`./scripts/deploy-iso.sh` builds both desktop ISOs from a clean checkout of a commit,
-boots each of them to the desktop in QEMU (and in VirtualBox, when it can run
-that architecture here), and publishes them with checksums as a GitHub release:
+`./scripts/deploy-iso.sh` builds both desktop ISOs using the kernel from a clean
+checkout and prepared inputs from the signed Vinix ports repository. Assemble the
+inputs with `tools/release-inputs.py` in the `vinix-ports` checkout. Each
+architecture supplies an initramfs, X11 sidecar, source and release metadata, and
+checksums. Put the `amd64/` and `arm64/` directories in
+`build-release/ports-inputs/` or select their parent with `--ports-inputs=DIR`.
+
+The driver boots each image to the desktop in QEMU and uses VirtualBox when it
+can run that architecture. It publishes the images and sidecars with checksums
+as a GitHub release.
 
 ```sh
-./scripts/deploy-iso.sh                # release HEAD, which must already be pushed
-./scripts/deploy-iso.sh --no-publish   # build and test only; see build-release/<tag>/
-./scripts/deploy-iso.sh --draft --tag=iso-2026-10-01
+./scripts/deploy-iso.sh --no-publish --tag=iso-2026-10-01
+./scripts/deploy-iso.sh --draft --tag=iso-2026-10-01 --whats-new=notes.md
 ```
+
+Use the same tag and Vinix commit when preparing the inputs and assembling the
+release. GitHub must already have the selected commit before publication.
 
 To retain a published optional iOS runtime while rebuilding both desktop images,
 set `VINIX_IOS_RELEASE_RUNTIME` to its local executable,
@@ -1218,9 +1227,7 @@ See [release package configuration](tools/packages/SDK.md#release-image-configur
 `./scripts/test-iso.sh vinix-amd64.iso vinix-arm64.iso` runs the same checks on
 ISOs with the installer. It checks live boots, installation, and boots with the
 ISO detached through amd64 BIOS and UEFI and arm64 UEFI. A boot passes when the
-desktop is on screen and answers the keyboard and the pointer. The arm64 desktop
-is assembled from the package layers the aarch64 build scripts leave in this
-checkout, so build those first (see *Default software image on aarch64*).
+desktop is on screen and answers the keyboard and the pointer.
 
 ### To test
 

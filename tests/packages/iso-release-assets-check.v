@@ -154,12 +154,27 @@ fn checksum_line(path string) !string {
 	return '${sha256.hexhash(os.read_file(path)!)}  ${os.file_name(path)}'
 }
 
-fn fixture_bundle(path string) ! {
-	os.write_file(path, 'fixture bundle\n')!
-	checksum := if os.getenv('VINIX_ASSET_TEST_CASE') == 'bad-build-sidecar' {
-		'${'0'.repeat(64)}  ${os.file_name(path)}'
-	} else { checksum_line(path)! }
-	os.write_file(path + '.sha256', checksum + '\n')!
+fn prepare_ports_inputs(directory string, initramfs string, tag string, commit string, scenario string) ! {
+	for arch in ['amd64', 'arm64'] {
+		input := directory + '/' + arch
+		os.mkdir_all(input)!
+		os.cp(initramfs, input + '/initramfs.tar')!
+		bundle := 'vinix-x11-${arch}.tar.gz'
+		path := input + '/' + bundle
+		os.write_file(path, 'fixture bundle\n')!
+		checksum := if scenario == 'bad-build-sidecar' && arch == 'amd64' {
+			'${'0'.repeat(64)}  ${bundle}'
+		} else {
+			checksum_line(path)!
+		}
+		os.write_file(path + '.sha256', checksum + '\n')!
+		os.write_file(input + '/build-info', 'commit=${commit}\nrelease=${tag}\narch=${arch}\n')!
+		names := ['initramfs.tar', bundle, bundle + '.sha256', 'build-info']
+		os.write_file(input + '/SHA256SUMS', names.map(checksum_line(input + '/' + it)!).join('\n') + '\n')!
+		if scenario in size_refusals && arch == 'amd64' {
+			os.truncate(path, u64(2147483648))!
+		}
+	}
 }
 
 fn fixture_runtime() ! {
@@ -185,7 +200,7 @@ fn workspace_contender(root string, phase string, environment map[string]string)
 	env['VINIX_ASSET_TEST_OUT'] = root + '/build-release/' + tag
 	env['VINIX_ASSET_TEST_CASE'] = 'workspace-contender'
 	return command('/bin/bash', [root + '/scripts/deploy-iso.sh', '--tag=' + tag, '--arch=amd64',
-		'--no-test', '--no-publish'], root, env)
+		'--no-test', '--no-publish', '--ports-inputs=' + root + '/contender-ports-inputs-' + phase], root, env)
 }
 
 fn reject_workspace_contender(out string, phase string) ! {
@@ -577,16 +592,22 @@ fn run_stub(name string) !int {
 		'get-deps' {
 			if scenario == 'workspace-lock' { reject_workspace_contender(out, 'build')! }
 		}
-		'build-aarch64.sh' {}
-		'build-desktop-amd64.sh' {
-			os.cp(os.getenv('VINIX_ASSET_TEST_AMD64_ISO'), os.getenv('VINIX_AMD64_DESKTOP_ISO'))!
-			bundle := os.getenv('VINIX_AMD64_X11_BUNDLE')
-			fixture_bundle(bundle)!
-			if scenario in size_refusals { os.truncate(bundle, u64(2147483648))! }
+		'build-amd64.sh', 'build-aarch64.sh' {
+			if os.args[1..] != ['--no-userland', '--no-iso'] {
+				return error('release requested more than a kernel build')
+			}
 		}
-		'build-desktop-aarch64.sh' { fixture_bundle(os.getenv('VINIX_X11_BUNDLE'))! }
+		'build-amd64-iso.sh' {
+			if !os.is_file(os.getenv('VINIX_AMD64_INITRAMFS')) {
+				return error('missing prepared amd64 initramfs')
+			}
+			os.cp(os.getenv('VINIX_ASSET_TEST_AMD64_ISO'), os.getenv('VINIX_AMD64_ISO'))!
+		}
 		'build-ios-aarch64.sh' { fixture_runtime()! }
 		'build-aarch64-iso.sh' {
+			if !os.is_file(os.getenv('VINIX_AARCH64_INITRAMFS')) {
+				return error('missing prepared arm64 initramfs')
+			}
 			os.cp(os.getenv('VINIX_ASSET_TEST_ARM64_ISO'), os.getenv('VINIX_AARCH64_ISO'))!
 		}
 		'test-iso.sh' {
@@ -665,9 +686,8 @@ fn run_stub(name string) !int {
 }
 
 fn prepare_driver(repository string, root string) ! {
-	for directory in ['scripts', 'build-support/isoboot', 'build-support/init-aarch64', 'kernel',
-		'ui2', 'fake-bin', 'build-amd64-x11/staging', 'build-amd64-network-tools/staging',
-		'build-aarch64-userland/staging', 'build-aarch64-x11/staging', 'build-aarch64-network-tools/staging']! {
+	for directory in ['scripts', 'build-support/isoboot', 'kernel', 'fake-bin',
+		'fixture-sdk/usr/include', 'fixture-sdk/usr/lib/gcc/aarch64-linux-musl'] {
 		os.mkdir_all(root + '/' + directory)!
 	}
 	for path in ['scripts/deploy-iso.sh', 'build-support/find-v.sh', 'build-support/isoboot/release-assets.v',
@@ -675,14 +695,18 @@ fn prepare_driver(repository string, root string) ! {
 		'build-support/isoboot/release-tag.v']! {
 		os.cp(repository + '/' + path, root + '/' + path)!
 	}
-	os.write_file(root + '/ui2/v.mod', 'module fixture')!
-	os.write_file(root + '/build-support/init-aarch64/initramfs.tar', 'fixture input')!
+	for name in ['libc.a', 'libm.a', 'crt1.o', 'crti.o', 'crtn.o'] {
+		os.write_file(root + '/fixture-sdk/usr/lib/' + name, 'fixture SDK\n')!
+	}
+	tar_code, tar_log := command(os.find_abs_path_of_executable('tar')!,
+		['-C', root + '/fixture-sdk', '-cf', root + '/fixture-initramfs.tar', '.'], root, os.environ())
+	if tar_code != 0 { return error('cannot create release SDK fixture\n' + tar_log) }
 	for path in ['tools', 'build-support/tarstream', 'build-support/tarcore']! {
 		os.symlink(repository + '/' + path, root + '/' + path)!
 	}
-	for path in ['kernel/get-deps', 'build-support/human-size', 'fake-bin/gh', 'fake-bin/xorriso', 'scripts/build-desktop-amd64.sh',
-		'scripts/build-desktop-aarch64.sh', 'scripts/build-aarch64.sh', 'scripts/build-ios-aarch64.sh',
-		'build-support/build-aarch64-iso.sh', 'scripts/test-iso.sh']! {
+	for path in ['kernel/get-deps', 'build-support/human-size', 'fake-bin/gh', 'fake-bin/xorriso',
+		'scripts/build-amd64.sh', 'scripts/build-aarch64.sh', 'scripts/build-ios-aarch64.sh',
+		'build-support/build-amd64-iso.sh', 'build-support/build-aarch64-iso.sh', 'scripts/test-iso.sh']! {
 		os.symlink(os.executable(), root + '/' + path)!
 	}
 	git(root, ['init', '-q'])!
@@ -1530,8 +1554,9 @@ fn check_prepared_recovery(root string, work string, out string, remote string, 
 
 fn run() ! {
 	notes_only := os.args.len == 6 && os.args[5] == '--package-notes'
-	if os.args.len != 5 && !notes_only {
-		return error('usage: iso-release-assets-check VINIX_REPO NEW_STATE AMD64_MATCH_CASE ARM64_MATCH_CASE [--package-notes]')
+	ports_only := os.args.len == 6 && os.args[5] == '--ports-inputs'
+	if os.args.len != 5 && !notes_only && !ports_only {
+		return error('usage: iso-release-assets-check VINIX_REPO NEW_STATE AMD64_MATCH_CASE ARM64_MATCH_CASE [--package-notes|--ports-inputs]')
 	}
 	repository := os.real_path(os.args[1])
 	work := os.abs_path(os.args[2])
@@ -1551,7 +1576,6 @@ fn run() ! {
 	base['GH_HOST'] = 'enterprise.invalid'
 	base['VINIX_ASSET_TEST_XORRISO'] = os.find_abs_path_of_executable('xorriso')!
 	base['VINIX_ASSET_TEST_ROOT'] = root
-	base['VINIX_UI2_SOURCE'] = root + '/ui2'
 	base['VINIX_ASSET_TEST_AMD64_ISO'] = am + '/image.iso'
 	base['VINIX_ASSET_TEST_ARM64_ISO'] = arm + '/image.iso'
 	commit_code, commit_output := command(os.find_abs_path_of_executable('git')!, ['rev-parse', 'HEAD'],
@@ -1577,6 +1601,7 @@ fn run() ! {
 		'receipt-after-boot', 'sidecar-at-handoff', 'manifest-at-handoff', 'build-only',
 		'publish-no-test', 'packages-no-test', 'prepared', 'prepared-recovery']
 	if notes_only { scenarios = ['legacy', 'packages', 'packages-no-test', 'receipt-after-boot'] }
+	if ports_only { scenarios = ['legacy', 'build-only', 'bad-build-sidecar', ...size_refusals, 'workspace-lock'] }
 	for index, scenario in scenarios {
 		with_packages := scenario in ['packages', 'receipt-after-boot', 'output-change-during-upload',
 			'public-iso-during-boot', 'public-iso-during-receipt', 'packages-no-test', 'prepared']!
@@ -1630,7 +1655,18 @@ fn run() ! {
 		environment['VINIX_ASSET_TEST_DRAFT_ID'] = (71439 + index).str()
 		environment['VINIX_ASSET_TEST_OUT'] = out
 		environment['VINIX_ASSET_TEST_CASE'] = scenario
-		mut args := [root + '/scripts/deploy-iso.sh', '--yes']
+		ports_inputs := root + '/build-release/ports-inputs'
+		initramfs := root + '/fixture-initramfs.tar'
+		prepare_ports_inputs(ports_inputs, initramfs, tag, commit, scenario)!
+		if scenario == 'workspace-lock' {
+			for phase in ['build', 'upload'] {
+				prepare_ports_inputs(root + '/contender-ports-inputs-' + phase, initramfs,
+					'fixture-lock-' + phase, commit, 'workspace-contender')!
+			}
+		}
+		whats_new := work + '/whats-new-' + scenario + '.md'
+		os.write_file(whats_new, "## What's new since fixture-old\n\nRelease fixture.\n\n[Full source comparison](https://github.com/local/fixture/compare/fixture-old...${tag})\n")!
+		mut args := [root + '/scripts/deploy-iso.sh', '--yes', '--whats-new=' + whats_new]
 		match scenario {
 			'repo-foreign', 'repo-inferred' {}
 			'repo-invalid' { args << '--repo=enterprise.invalid/local/fixture' }
@@ -1697,13 +1733,13 @@ fn run() ! {
 				return error('unexpected release lookup outcome: ' + scenario + '\n' + log)
 			}
 		} else if scenario in size_refusals {
-			bundle := out + '/' + x11
+			bundle := ports_inputs + '/amd64/' + x11
 			length := os.file_size(bundle)
 			// Keep the test evidence small even though the checked file is sparse.
 			os.write_file(bundle, 'fixture bundle\n')!
 			if code == 0 || length != u64(2147483648)
 				|| !log.contains('GitHub release asset ${x11} is 2147483648 bytes')
-				|| log.contains('Recording checksums for release assets') || os.exists(out + '/fixture-boot')
+				|| log.contains('Recording checksums for release assets') || os.exists(out)
 				|| os.ls(remote)!.len != 0 {
 				return error('oversized release bundle reached verification or publication\n' + log)
 			}
@@ -1751,7 +1787,7 @@ fn run() ! {
 				'cannot read release draft recovery record')!
 		} else {
 			diagnostic := match scenario {
-				'bad-build-sidecar' { 'release bundle checksum differs from its payload' }
+				'bad-build-sidecar' { 'ports input X11 bundle checksum differs from the manifest' }
 				'manifest-at-handoff' { 'SHA256SUMS changed after verification' }
 				'tag-mismatch', 'tag-moved', 'tag-raced', 'tag-moved-during-upload' { 'points to ${other_commit}, expected ${commit}' }
 				'tag-read-failed' { 'cannot read GitHub tag: fixture GitHub tag lookup failed' }
@@ -1778,9 +1814,9 @@ fn run() ! {
 					return error('refused upload modified another draft: ' + scenario)
 				}
 			}
-			early := scenario in ['tag-mismatch', 'tag-read-failed']!
-			if early && os.exists(out) { return error('GitHub tag preflight wrote release output') }
-			if os.exists(out + '/fixture-boot') != (!early && scenario != 'bad-build-sidecar') {
+			early := scenario in ['tag-mismatch', 'tag-read-failed', 'bad-build-sidecar']!
+			if early && os.exists(out) { return error('release preflight wrote output') }
+			if os.exists(out + '/fixture-boot') != !early {
 				return error('unexpected boot test handoff: ' + scenario)
 			}
 			if scenario in ['upload-interrupted', 'upload-interrupted-create']!
@@ -1798,8 +1834,8 @@ fn run() ! {
 
 fn main() {
 	name := os.file_name(os.args[0])
-	if name in ['get-deps', 'human-size', 'gh', 'xorriso', 'test-iso.sh', 'build-desktop-amd64.sh',
-		'build-desktop-aarch64.sh', 'build-aarch64.sh', 'build-ios-aarch64.sh', 'build-aarch64-iso.sh']! {
+	if name in ['get-deps', 'human-size', 'gh', 'xorriso', 'test-iso.sh', 'build-amd64.sh',
+		'build-aarch64.sh', 'build-ios-aarch64.sh', 'build-amd64-iso.sh', 'build-aarch64-iso.sh']! {
 		exit(run_stub(name) or { eprintln(err); 2 })
 	}
 	run() or { eprintln(err); exit(1) }
