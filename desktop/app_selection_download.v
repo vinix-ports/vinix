@@ -323,17 +323,16 @@ fn first_run_install_vendor_with_release(name string, route FirstRunReleaseRoute
 		first_run_tool(['pkg', 'install', ...packages])!
 		return
 	}
-	// Refresh first: an empty/stale local index is not evidence a package is
-	// unavailable. Do not mix edge repositories into a stable installation.
+	// Refresh the index before checking whether the repository has the app.
 	first_run_tool(['pkg', 'update'])!
-	available := first_run_tool(['/sbin/apk', 'search', '--exact', name])!
+	available := first_run_tool(['pkg', 'search', '--exact', name])!
 	if available.trim_space() != '' {
-		println('Installing ${name} from Alpine')
+		println('Installing ${name} from the package repository')
 		first_run_tool(['pkg', 'install', name])!
 		return
 	}
-	// Vendor Linux applications are X11 clients the desktop hosts on Xvfb, and
-	// unlike Alpine's they do not bring X11 through apk.
+	// The desktop hosts vendor Linux applications on Xvfb. Install their
+	// runtime dependencies before staging the vendor archive.
 	first_run_tool(['pkg', 'install', 'libarchive-tools', 'font-dejavu', 'bash', 'x11'])!
 	os.mkdir_all('/var/cache/vinix-setup')!
 	work := '/var/cache/vinix-setup/${name}-${os.getpid()}'
