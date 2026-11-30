@@ -205,6 +205,7 @@ echo "==> Compiling for x86_64-linux-musl..."
     "$BUILD_DIR/desktop.c" "$BUILD_DIR/execinfo.c" "$BUILD_DIR/gpu-present-soft.c" \
     "$BUILD_DIR/v-runtime/segfault_handler_nix.c" \
     "$BUILD_DIR/v-runtime/execute_capture_nix.c" \
+    "$BUILD_DIR/v-runtime/posix_spawn_nix.c" \
     "$BUILD_DIR/v-runtime/fontstash_impl.c" \
     -L"$SYSROOT/usr/lib" -L"$GCCLIB" -lgcc_eh -lc -lgcc -lm \
     "$GCCLIB/crtend.o" "$SYSROOT/usr/lib/crtn.o" \

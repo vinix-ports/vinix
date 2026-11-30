@@ -31,6 +31,11 @@ fn main() {
 	} else {
 		os.write_file(output + '/execute_capture_nix.c', '// Runtime emitted inline by the selected V compiler.\n') or { panic(err) }
 	}
+	if os.is_file(vlib_os + '/posix_spawn_nix.c') {
+		os.cp(vlib_os + '/posix_spawn_nix.c', output + '/posix_spawn_nix.c') or { panic(err) }
+	} else {
+		os.write_file(output + '/posix_spawn_nix.c', '// The selected V compiler supplies its own process launcher.\n') or { panic(err) }
+	}
 	// ui2's CPU-only text measurement uses fontstash even without a GPU backend.
 	// Its #flag source and include directory must survive a manual cross link.
 	fontstash := os.join_path(@VEXEROOT, 'vlib', 'fontstash', 'fontstash_impl.c')

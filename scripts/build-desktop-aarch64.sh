@@ -26,7 +26,7 @@ else
     UI2_SOURCE="$SCRIPT_DIR/third_party/ui2"
 fi
 
-BUILD_DIR="$SCRIPT_DIR/build"
+BUILD_DIR="${VINIX_AARCH64_DESKTOP_BUILD_DIR:-$SCRIPT_DIR/build}"
 # Keep the completed compositor outside the disposable build/ workspace.
 # Its builder retains content fingerprints and only replaces the artifact when
 # its inputs change. Override this for CI or isolated builds.
@@ -594,7 +594,9 @@ fi
 # has been cleaned. Bump the command version when its V or C flags change.
 DESKTOP_CACHE_DIR="$APP_CACHE_DIR/desktop"
 mkdir -p "$DESKTOP_CACHE_DIR"
-V_REAL="$("$SCRIPT_DIR/build-support/android/native-tool" resolve "$V")"
+# find-v.sh has already followed symlinks on the compiler itself.
+V_DIR="$(CDPATH= cd -- "$(dirname -- "$V")" && pwd -P)"
+V_REAL="$V_DIR/$(basename -- "$V")"
 LLD_FOR_CACHE="$(command -v "${LD_LLD:-ld.lld}" || true)"
 DESKTOP_CACHE_ARGS=(
     --state "$DESKTOP_CACHE_DIR/.build-key" --staging "$DESKTOP_CACHE_DIR"
@@ -660,6 +662,7 @@ if [ "$DESKTOP_CACHE_HIT" -eq 0 ]; then
         "$BUILD_DIR/desktop.c" "$BUILD_DIR/execinfo.c" "$BUILD_DIR/gpu-present-soft.c" \
         "$BUILD_DIR/v-runtime/segfault_handler_nix.c" \
         "$BUILD_DIR/v-runtime/execute_capture_nix.c" \
+        "$BUILD_DIR/v-runtime/posix_spawn_nix.c" \
         "$BUILD_DIR/v-runtime/fontstash_impl.c" \
         -L"$SYSROOT/usr/lib" -L"$GCCLIB" -lgcc_eh -lc -lgcc -lm \
         "$GCCLIB/crtend.o" "$SYSROOT/usr/lib/crtn.o" \

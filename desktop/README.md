@@ -342,6 +342,18 @@ To compile the compositor and services with the Vinix package SDK, pass
 `VINIX_AARCH64_SYSROOT` to the corresponding vpac-installed root containing
 musl and GCC.
 
+Stage the compositor, desktop services, login programs and Software tools
+from that build for the `vinix-ports` image assembler.
+
+```sh
+build-support/run-v-tool.sh desktop/tools/stage-ports-layer.v \
+    "$target_arch" "$sdk_root" "$desktop_build_dir" "$native_layer"
+```
+
+Use `x86_64` or `aarch64` for `target_arch`. Use the desktop builder's output
+directory and a fresh `native_layer` path. The stager uses Clang and LLD on
+the build host and takes the target runtime from `sdk_root`.
+
 VOffice is not built with the image. `../scripts/build-voffice-aarch64.sh` uses
 `tools/build_voffice` and `tools/ui2_vinix_backend.v` to cross-compile
 Writer and Calc as static musl applications from `VINIX_OFFICE_SOURCE`, a

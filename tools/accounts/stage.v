@@ -64,11 +64,17 @@ fn stage() ! {
 	mut staging := ''
 	mut cc := []string{}
 	mut include_session := false
+	mut programs_only := false
 	mut evidence := ''
 	mut index := 1
 	for index < os.args.len {
 		if os.args[index] == '--include-session' {
 			include_session = true
+			index++
+			continue
+		}
+		if os.args[index] == '--programs-only' {
+			programs_only = true
 			index++
 			continue
 		}
@@ -83,12 +89,14 @@ fn stage() ! {
 		index += 2
 	}
 	if architecture !in ['aarch64', 'x86_64'] || staging == '' || staging == '/' || !os.is_dir(staging) {
-		return error('use --arch aarch64|x86_64 --staging EXISTING_ROOT [--cc-argv JSON] [--include-session]')
+		return error('use --arch aarch64|x86_64 --staging EXISTING_ROOT [--cc-argv JSON] [--include-session] [--programs-only]')
 	}
 	mut installer := stagecore.open(staging)!
 	defer { installer.close() }
 	repository := os.dir(os.dir(os.dir(@FILE)))
-	installer.prepare_accounts(repository + '/tools/accounts/defaults')!
+	if !programs_only {
+		installer.prepare_accounts(repository + '/tools/accounts/defaults')!
+	}
 	if cc.len == 0 { cc = [architecture + '-linux-musl-gcc', '-w', '-Wno-error=incompatible-pointer-types'] }
 	compiler := os.find_abs_path_of_executable(cc[0])!
 	configured_v := os.getenv('V')
@@ -122,8 +130,10 @@ fn stage() ! {
 	// V's Linux process pipes live in an external runtime object. Manual C
 	// links must include it, just as the compiler's normal linker does.
 	mut runtime_sources := []string{}
-	process_runtime := os.dir(os.real_path(v)) + '/vlib/os/execute_capture_nix.c'
-	if os.is_file(process_runtime) { runtime_sources << process_runtime }
+	for name in ['execute_capture_nix.c', 'posix_spawn_nix.c'] {
+		process_runtime := os.dir(os.real_path(v)) + '/vlib/os/' + name
+		if os.is_file(process_runtime) { runtime_sources << process_runtime }
+	}
 	for program in programs {
 		installer.check()!
 		source := work + '/' + program + '.c'

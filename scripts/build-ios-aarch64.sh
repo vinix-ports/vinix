@@ -54,7 +54,8 @@ fi
     -o "$OUTPUT/run-ios.c" "$SCRIPT_DIR/compat/ios/runner"
 # The C of V's runtime that a cross link has to compile itself.
 "$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/build-support/stage-v-runtime.v" "$OUTPUT/v-runtime"
-V_RUNTIME=("$OUTPUT/v-runtime/segfault_handler_nix.c" "$OUTPUT/v-runtime/execute_capture_nix.c")
+V_RUNTIME=("$OUTPUT/v-runtime/segfault_handler_nix.c" "$OUTPUT/v-runtime/execute_capture_nix.c"
+    "$OUTPUT/v-runtime/posix_spawn_nix.c")
 "$LLVM_BIN/clang" --target=aarch64-linux-musl -static -nostdinc -nostdlib \
     -isystem "$SCRIPT_DIR/build-support/aarch64-cc-shim" \
     -isystem "$GCCLIB/include" -isystem "$SYSROOT/usr/include" \
