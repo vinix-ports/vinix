@@ -105,7 +105,7 @@ if [ ! -f GNUmakefile ]; then
 fi
 
 echo "==> building"
-make -j"$(sysctl -n hw.ncpu 2>/dev/null || echo 4)" > /tmp/vinix-limine-make.log 2>&1 \
+make -j"${NPROC:-$(sysctl -n hw.ncpu 2>/dev/null || echo 4)}" > /tmp/vinix-limine-make.log 2>&1 \
     || { echo "error: make failed, see /tmp/vinix-limine-make.log" >&2; exit 1; }
 
 if ! loader_is_expected_version bin/BOOTAA64.EFI; then
