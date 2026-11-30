@@ -82,6 +82,9 @@ CPPFLAGS :=
 
 # User controllable V flags. We set none by default.
 VFLAGS :=
+# The kernel command passes these flags explicitly. The host tools use the
+# host compiler settings even when VFLAGS arrived as an environment variable.
+unexport VFLAGS
 
 # Emit Limine's multiprocessor request when the boot environment can start
 # secondary CPUs safely. Generic direct builds stay conservative; the M1
