@@ -100,6 +100,7 @@ struct SystemInformationSources {
 	network string = '/proc/net/dev'
 	mounts string = '/proc/mounts'
 	packages string = '/lib/apk/db/installed'
+	vpac_packages string = '/var/lib/vpac/local'
 	custom_directory string = '/var/lib/vinix-pkg'
 }
 
@@ -228,7 +229,7 @@ fn (mut app SystemInformationApp) refresh_sources(sources SystemInformationSourc
 	// This sysfs implements CPU/NUMA topology, not PCI/USB driver inventory.
 	app.sections[1].add('system_information.device_inventory_unavailable', sources.device_tree.clone(), false)
 	app.collect_mounts(sources.mounts)
-	app.collect_packages(sources.packages)
+	app.collect_packages(sources.vpac_packages, sources.packages)
 	names := ['gtk+3.0-demo', 'sublime-text', 'minecraft', 'voffice']!
 	for name in names {
 		filename := '${name}.files'

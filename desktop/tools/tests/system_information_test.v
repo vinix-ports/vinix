@@ -197,14 +197,16 @@ fn system_information_test_sources(root string) SystemInformationSources {
 		version: join_path(root, 'version'), cpu: join_path(root, 'cpuinfo'), memory: join_path(root, 'meminfo'),
 		uptime: join_path(root, 'uptime'), cpu_online: join_path(root, 'online'), node_online: join_path(root, 'nodes'),
 		device_tree: join_path(root, 'devices'), gpu: join_path(root, 'gpu'), network: join_path(root, 'network'),
-		mounts: join_path(root, 'mounts'), packages: join_path(root, 'installed'), custom_directory: root.clone()
+		mounts: join_path(root, 'mounts'), packages: join_path(root, 'installed'),
+		vpac_packages: join_path(root, 'vpac/local'), custom_directory: root.clone()
 	}
 }
 
 fn system_information_test_release_sources(s SystemInformationSources) {
 	unsafe {
 		s.version.free(); s.cpu.free(); s.memory.free(); s.uptime.free(); s.cpu_online.free(); s.node_online.free()
-		s.device_tree.free(); s.gpu.free(); s.network.free(); s.mounts.free(); s.packages.free(); s.custom_directory.free()
+		s.device_tree.free(); s.gpu.free(); s.network.free(); s.mounts.free(); s.packages.free()
+		s.vpac_packages.free(); s.custom_directory.free()
 	}
 }
 
@@ -227,6 +229,27 @@ fn system_information_test_write_sources(s SystemInformationSources) ! {
 fn system_information_test_has(section SystemInformationSection, key string, text string) bool {
 	for row in section.rows { if row.key == key && row.text == text { return true } }
 	return false
+}
+
+fn test_system_information_reads_vpac_package_names_and_versions() ! {
+	root := os.join_path(os.temp_dir(), 'vinix-system-information-vpac-${os.getpid()}')
+	os.mkdir_all(root)!
+	defer { os.rmdir_all(root) or {}; unsafe { root.free() } }
+	sources := system_information_test_sources(root)
+	defer { system_information_test_release_sources(sources) }
+	system_information_test_write_sources(sources)!
+	entry := '${sources.vpac_packages}/versioned-2.0-1'
+	defer { unsafe { entry.free() } }
+	os.mkdir_all(entry)!
+	desc := '${entry}/desc'
+	defer { unsafe { desc.free() } }
+	os.write_file(desc, '%DESC%\nThe display title\n%NAME%\nwrong\n\n%NAME%\nversioned\n\n%VERSION%\n2.0-1\n')!
+	mut app := SystemInformationApp{}
+	defer { app.close_app() }
+	app.refresh_sources(sources)
+	assert system_information_test_has(app.sections[3], 'system_information.source', sources.vpac_packages)
+	assert system_information_test_has(app.sections[3], '', 'versioned 2.0-1')
+	assert !system_information_test_has(app.sections[3], '', 'alpha 1.2-r3')
 }
 
 fn system_information_test_tree_has_text(tree ui2.Element, text string) bool {

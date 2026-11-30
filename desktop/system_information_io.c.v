@@ -115,7 +115,62 @@ fn (mut parser SystemInformationPackageParser) line(mut section SystemInformatio
 	}
 }
 
-fn (mut app SystemInformationApp) collect_packages(path string) {
+fn system_information_vpac_field(data string, field string) string {
+	mut offset := 0
+	for offset < data.len {
+		block := unsafe { tos(data.str + offset, data.len - offset) }
+		length := block.index('\n\n') or { block.len }
+		if length > field.len && block.starts_with(field) {
+			end := if block[length - 1] == `\n` { length - 1 } else { length }
+			value := unsafe { tos(block.str + field.len, end - field.len) }
+			return if value.contains('\n') { '' } else { value }
+		}
+		offset += length + 2
+	}
+	return ''
+}
+
+fn (mut app SystemInformationApp) collect_packages(vpac_path string, apk_path string) {
+	dir := desktop_opendir(vpac_path)
+	if dir == unsafe { nil } {
+		app.collect_apk_packages(apk_path)
+		return
+	}
+	defer { desktop_closedir(dir) }
+	app.sections[3].add('system_information.source', vpac_path.clone(), true)
+	mut name_buffer := [256]u8{}
+	mut names := unsafe { (&name_buffer[0]).vbytes(name_buffer.len) }
+	mut count := 0
+	mut entries := 0
+	for desktop_readdir(dir, mut names) {
+		if entries >= system_information_row_limit * 4 || app.sections[3].limited {
+			app.sections[3].limited = true
+			break
+		}
+		entries++
+		if name_buffer[0] == `.` { continue }
+		mut length := 0
+		for length < name_buffer.len && name_buffer[length] != 0 { length++ }
+		name := unsafe { tos(&name_buffer[0], length) }
+		path := '${vpac_path}/${name}/desc'
+		data := app.read(path)
+		unsafe { path.free() }
+		if record := data {
+			mut parser := SystemInformationPackageParser{
+				name: system_information_text(system_information_vpac_field(record, '%NAME%\n'))
+				version: system_information_text(system_information_vpac_field(record, '%VERSION%\n'))
+			}
+			parser.finish(mut app.sections[3])
+			count += parser.count
+			if app.read_limited { app.sections[3].limited = true }
+		}
+	}
+	if count == 0 && !app.sections[3].limited {
+		app.sections[3].add('system_information.packages_empty', '', false)
+	}
+}
+
+fn (mut app SystemInformationApp) collect_apk_packages(path string) {
 	app.sections[3].add('system_information.source', path.clone(), true)
 	fd := desktop_open_ro_nonblock(path)
 	if fd < 0 { app.sections[3].add('system_information.unavailable', '', false); return }
