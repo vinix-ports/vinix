@@ -165,6 +165,27 @@ fn check_assets(directory string, manifest string) ! {
 	}
 }
 
+fn check_ports_inputs(directory string, manifest string, arch string, commit string, release string) ! {
+	if arch !in ['amd64', 'arm64']! {
+		return error('unsupported ports input architecture: ' + arch)
+	}
+	bundle := 'vinix-x11-${arch}.tar.gz'
+	expected := ['initramfs.tar', bundle, bundle + '.sha256', 'build-info']
+	entries := read_manifest(manifest)!
+	if entries.len != expected.len || expected.any(it !in entries) {
+		return error('ports input manifest must list the initramfs, X11 bundle, sidecar checksum and build info')
+	}
+	check_assets(directory, manifest)!
+	info := pkgcore.read_metadata(os.join_path(directory, 'build-info'))!
+	if info != 'commit=${commit}\nrelease=${release}\narch=${arch}\n' {
+		return error('ports input build info differs from the selected source, release or architecture')
+	}
+	checksum := pkgcore.read_metadata(os.join_path(directory, bundle + '.sha256'))!
+	if checksum != '${entries[bundle]}  ${bundle}\n' {
+		return error('ports input X11 bundle checksum differs from the manifest')
+	}
+}
+
 fn copy_asset(directory string, destination string, name string, maximum u64) !string {
 	path := os.join_path(destination, name)
 	pkgcore.copy_file(os.join_path(directory, name), path, 0, maximum)!
@@ -737,6 +758,9 @@ fn run() ! {
 	}
 	if os.args.len == 4 && os.args[1] == 'check' {
 		return check_assets(os.args[2], os.args[3])
+	}
+	if os.args.len == 7 && os.args[1] == 'check-ports-inputs' {
+		return check_ports_inputs(os.args[2], os.args[3], os.args[4], os.args[5], os.args[6])
 	}
 	if os.args.len == 5 && os.args[1] == 'stage' {
 		return stage_assets(os.args[2], read_manifest(os.args[3])!, os.args[4], [], 0)

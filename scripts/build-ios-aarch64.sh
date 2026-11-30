@@ -28,7 +28,11 @@ if [ ! -x "$LLVM_BIN/clang" ]; then
     LLVM_BIN="$(dirname "$(command -v clang)")"
 fi
 
-GCCLIB=$(find "$SYSROOT/usr/lib/gcc/aarch64-alpine-linux-musl" \
+gcc_triplet=aarch64-alpine-linux-musl
+if [ -d "$SYSROOT/usr/lib/gcc/aarch64-linux-musl" ]; then
+    gcc_triplet=aarch64-linux-musl
+fi
+GCCLIB=$(find "$SYSROOT/usr/lib/gcc/$gcc_triplet" \
     -mindepth 1 -maxdepth 1 -type d | LC_ALL=C sort | tail -n1)
 for input in "$SYSROOT/usr/lib/libc.a" "$SYSROOT/usr/lib/crt1.o" "$GCCLIB/libgcc.a"; do
     if [ ! -f "$input" ]; then
