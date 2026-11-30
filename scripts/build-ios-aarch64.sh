@@ -34,7 +34,7 @@ if [ -d "$SYSROOT/usr/lib/gcc/aarch64-linux-musl" ]; then
 fi
 GCCLIB=$(find "$SYSROOT/usr/lib/gcc/$gcc_triplet" \
     -mindepth 1 -maxdepth 1 -type d | LC_ALL=C sort | tail -n1)
-for input in "$SYSROOT/usr/lib/libc.a" "$SYSROOT/usr/lib/crt1.o" "$GCCLIB/libgcc.a"; do
+for input in "$SYSROOT/usr/lib/libc.a" "$SYSROOT/usr/lib/libm.a" "$SYSROOT/usr/lib/crt1.o" "$GCCLIB/libgcc.a"; do
     if [ ! -f "$input" ]; then
         echo "ERROR: missing ARM64 musl build input: $input; run ./scripts/build-userland-aarch64.sh" >&2
         exit 1
@@ -48,7 +48,12 @@ if [ "$WITH_CXX" = 1 ]; then
     VFLAGS+=(-d ios_cxx)
     CXXLIBS+=("$OUTPUT/cxx/libcxx-ios.a" "$OUTPUT/cxx/sysroot/usr/lib/libc++abi.a" "$OUTPUT/cxx/sysroot/usr/lib/libunwind.a")
 fi
-"$V" -os linux -arch arm64 -enable-globals -gc none -prod -d glibc -d no_backtrace \
+TLS_BUILD="$OUTPUT/mbedtls"
+TLS_INCLUDE="$("$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/build-support/ios/build-mbedtls.v" \
+    "$SYSROOT" "$GCCLIB" "$TLS_BUILD" "$LLVM_BIN/clang")"
+# These invocations emit C for the cross compiler. Clang applies optimization
+# below, while V keeps diagnostics for the legacy Apple ABI types as warnings.
+"$V" -os linux -arch arm64 -enable-globals -gc none -d glibc -d no_backtrace \
     ${VFLAGS[@]+"${VFLAGS[@]}"} \
     -path "@vlib|$SCRIPT_DIR/compat/ios|@vmodules" \
     -o "$OUTPUT/run-ios.c" "$SCRIPT_DIR/compat/ios/runner"
@@ -58,11 +63,12 @@ V_RUNTIME=("$OUTPUT/v-runtime/segfault_handler_nix.c" "$OUTPUT/v-runtime/execute
     "$OUTPUT/v-runtime/posix_spawn_nix.c")
 "$LLVM_BIN/clang" --target=aarch64-linux-musl -static -nostdinc -nostdlib \
     -isystem "$SCRIPT_DIR/build-support/aarch64-cc-shim" \
-    -isystem "$GCCLIB/include" -isystem "$SYSROOT/usr/include" \
+    -isystem "$GCCLIB/include" -isystem "$SYSROOT/usr/include" -isystem "$TLS_INCLUDE" \
     -O2 -D_GNU_SOURCE -fno-stack-protector -w \
     "$SYSROOT/usr/lib/crt1.o" "$SYSROOT/usr/lib/crti.o" "$GCCLIB/crtbeginT.o" \
     "$OUTPUT/run-ios.c" "${V_RUNTIME[@]}" "$SCRIPT_DIR/compat/ios/runner/abi/dispatch.S" -ffixed-x18 -L"$SYSROOT/usr/lib" -L"$GCCLIB" \
-    ${CXXLIBS[@]+"${CXXLIBS[@]}"} -lgcc_eh -lc -lgcc -lm "$GCCLIB/crtend.o" "$SYSROOT/usr/lib/crtn.o" \
+    "$TLS_BUILD/libvinix-ios-mbedtls.a" ${CXXLIBS[@]+"${CXXLIBS[@]}"} \
+    -lgcc_eh -lc -lgcc -lm "$GCCLIB/crtend.o" "$SYSROOT/usr/lib/crtn.o" \
     -fuse-ld=lld -B"$LLVM_BIN" -o "$OUTPUT/staging/usr/bin/run-ios"
 echo "Built $OUTPUT/staging/usr/bin/run-ios"
 if [ "$RUNNER_ONLY" = 1 ]; then
@@ -73,20 +79,21 @@ if [ "$WITH_GLES" = 1 ]; then
     MESA_SYSROOT="${VINIX_IOS_MESA_SYSROOT:-$SCRIPT_DIR/build-aarch64-x11/sysroot}"
     "$SCRIPT_DIR/build-support/ios/stage-gles" --output "$OUTPUT/staging" \
         --sysroot "$SYSROOT" --mesa-sysroot "$MESA_SYSROOT" --readelf "$LLVM_BIN/llvm-readelf"
-    "$V" -os linux -arch arm64 -enable-globals -gc none -prod -d glibc -d no_backtrace \
+    "$V" -os linux -arch arm64 -enable-globals -gc none -d glibc -d no_backtrace \
         -d ios_gles -d ios_text ${VFLAGS[@]+"${VFLAGS[@]}"} -path "@vlib|$SCRIPT_DIR/compat/ios|@vmodules" \
         -o "$OUTPUT/run-ios-gles.c" "$SCRIPT_DIR/compat/ios/runner"
     # Mesa uses dynamically loaded DRI drivers. Keep the ordinary runner static,
     # and link this optional executable against musl and the private Mesa closure.
     "$LLVM_BIN/clang" --target=aarch64-linux-musl -nostdinc -nostdlib \
         -isystem "$SCRIPT_DIR/build-support/aarch64-cc-shim" -isystem "$GCCLIB/include" \
-        -isystem "$SYSROOT/usr/include" -isystem "$MESA_SYSROOT/usr/include" \
+        -isystem "$SYSROOT/usr/include" -isystem "$TLS_INCLUDE" -isystem "$MESA_SYSROOT/usr/include" \
         -isystem "$MESA_SYSROOT/usr/include/freetype2" \
         -O2 -D_GNU_SOURCE -fno-stack-protector -w -no-pie \
         "$SYSROOT/usr/lib/crt1.o" "$SYSROOT/usr/lib/crti.o" "$GCCLIB/crtbegin.o" \
         "$OUTPUT/run-ios-gles.c" "${V_RUNTIME[@]}" "$SCRIPT_DIR/compat/ios/runner/abi/dispatch.S" -ffixed-x18 \
         -L"$OUTPUT/staging/usr/lib/vinix/ios-gles" -L"$SYSROOT/usr/lib" -L"$GCCLIB" \
-        ${CXXLIBS[@]+"${CXXLIBS[@]}"} -lEGL -lGLESv2 -lfreetype -lgcc_eh -lc -lgcc -lm \
+        "$TLS_BUILD/libvinix-ios-mbedtls.a" ${CXXLIBS[@]+"${CXXLIBS[@]}"} \
+        -lEGL -lGLESv2 -lfreetype -lgcc_eh -lc -lgcc -lm \
         -Wl,--dynamic-linker=/usr/lib/vinix/ios-gles/ld-musl-aarch64.so.1 \
         -Wl,-rpath,/usr/lib/vinix/ios-gles -Wl,-rpath-link,"$OUTPUT/staging/usr/lib/vinix/ios-gles" \
         "$GCCLIB/crtend.o" "$SYSROOT/usr/lib/crtn.o" \

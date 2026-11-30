@@ -361,7 +361,7 @@ fn (plan SoftwareMetalComputeGrid) coordinates(position u64) [4]u64 {
 	sy := if remaining_y < plan.group.height { remaining_y } else { plan.group.height }
 	return [x, y, z, (lz * sy + ly) * sx + lx]!
 }
-fn (plan SoftwareMetalComputeGrid) builtin_words(position u64) [software_metal_builtin_words]u64 {
+fn (plan SoftwareMetalComputeGrid) write_builtin_words(position u64, mut words []u64) {
 	c := plan.coordinates(position)
 	rx := plan.grid.width - c[0] / plan.group.width * plan.group.width
 	ry := plan.grid.height - c[1] / plan.group.height * plan.group.height
@@ -369,7 +369,7 @@ fn (plan SoftwareMetalComputeGrid) builtin_words(position u64) [software_metal_b
 	sx := if rx < plan.group.width { rx } else { plan.group.width }
 	sy := if ry < plan.group.height { ry } else { plan.group.height }
 	sz := if rz < plan.group.depth { rz } else { plan.group.depth }
-	return [c[0], c[1], c[2], c[3], u64(0), 0,
+	values := [c[0], c[1], c[2], c[3], u64(0), 0,
 		plan.grid.width, plan.grid.height, plan.grid.depth, sx, sy, sz,
 		plan.group.width, plan.group.height, plan.group.depth,
 		c[0] % plan.group.width, c[1] % plan.group.height, c[2] % plan.group.depth,
@@ -382,6 +382,9 @@ fn (plan SoftwareMetalComputeGrid) builtin_words(position u64) [software_metal_b
 		c[3] % software_metal_simd_width, c[3] / software_metal_simd_width,
 		(sx * sy * sz - 1) / software_metal_simd_width + 1, software_metal_simd_width,
 		(plan.group.width * plan.group.height * plan.group.depth - 1) / software_metal_simd_width + 1]!
+	for lane, value in values {
+		words[lane] = value
+	}
 }
 fn sm_compute_dispatch(encoder u64, selector &char, grid SoftwareMetalSize, group SoftwareMetalSize) {
 	C.ios_objc_initialize_lock()
@@ -450,8 +453,7 @@ fn sm_compute_execute(state &SoftwareMetalComputeBindings) ! {
 	for pass in 0 .. 2 {
 		for position in u64(0) .. plan.threads {
 			if has_values {
-				words := plan.builtin_words(position)
-				for lane in 0 .. software_metal_builtin_words { builtin_words[lane] = words[lane] }
+				plan.write_builtin_words(position, mut builtin_words)
 			}
 			if pass == 0 { k.prepared.validate(bindings, k.prepared.steps())! }
 			else { k.prepared.run(mut bindings, k.prepared.steps())! }

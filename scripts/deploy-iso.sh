@@ -864,7 +864,8 @@ if [ "$BUILD_ARM64" -eq 1 ]; then
             mkdir "$ARM64_IOS_SDK"
             tar -xf "$ARM64_INITRAMFS" -C "$ARM64_IOS_SDK" \
                 ./usr/include ./usr/lib/gcc/aarch64-linux-musl \
-                ./usr/lib/libc.a ./usr/lib/crt1.o ./usr/lib/crti.o ./usr/lib/crtn.o
+                ./usr/lib/libc.a ./usr/lib/libm.a \
+                ./usr/lib/crt1.o ./usr/lib/crti.o ./usr/lib/crtn.o
         fi
     else
         check_layer "$SCRIPT_DIR/build-support/init-aarch64/initramfs.tar" ./scripts/build-aarch64.sh
