@@ -9,9 +9,11 @@
 # and for the options below ./scripts/build-python-amd64.sh and
 # ./scripts/build-v-amd64.sh.
 #
-# Usage: ./scripts/build-desktop-amd64.sh [--no-iso] [--with-firefox] [--with-x11]
+# Usage: ./scripts/build-desktop-amd64.sh [--no-iso] [--no-initramfs] [--with-firefox] [--with-x11]
 #            [--with-python] [--with-v] [--with-oh-my-zsh]
 #
+#   --no-initramfs  build the desktop and services only. VINIX_AMD64_SYSROOT
+#                   can point to the installed Vinix desktop SDK.
 #   --with-firefox  also stage Firefox and its GTK/media runtime from
 #                   ./scripts/build-firefox-amd64.sh; otherwise the first-run
 #                   app page offers the browser through pkg (implies --with-x11)
@@ -32,6 +34,7 @@ SYSROOT="${VINIX_AMD64_SYSROOT:-$USERLAND_DIR/staging}"
 KERNEL_BUILD_DIR="${VINIX_AMD64_BUILD_DIR:-$SCRIPT_DIR/build-amd64-kernel}"
 OUTPUT_ISO="${VINIX_AMD64_DESKTOP_ISO:-$SCRIPT_DIR/vinix-desktop-amd64.iso}"
 MAKE_ISO=1
+MAKE_INITRAMFS=1
 WITH_FIREFOX=0
 WITH_X11=0
 WITH_PYTHON=0
@@ -42,6 +45,7 @@ X11_BUNDLE="${VINIX_AMD64_X11_BUNDLE:-}"
 for arg in "$@"; do
     case "$arg" in
         --no-iso) MAKE_ISO=0 ;;
+        --no-initramfs) MAKE_INITRAMFS=0 ;;
         --with-firefox) WITH_FIREFOX=1; WITH_X11=1 ;;
         --with-x11) WITH_X11=1 ;;
         --with-python) WITH_PYTHON=1 ;;
@@ -57,6 +61,16 @@ for arg in "$@"; do
             ;;
     esac
 done
+
+gcc_triplet=x86_64-alpine-linux-musl
+if [ -d "$SYSROOT/usr/lib/gcc/x86_64-linux-musl" ]; then
+    if [ "$MAKE_INITRAMFS" -eq 0 ]; then
+        gcc_triplet=x86_64-linux-musl
+    elif [ ! -d "$SYSROOT/usr/lib/gcc/$gcc_triplet" ]; then
+        echo "ERROR: use --no-initramfs when compiling against the Vinix SDK" >&2
+        exit 1
+    fi
+fi
 
 V="${V:-}"
 . "$SCRIPT_DIR/build-support/find-v.sh"
@@ -93,12 +107,14 @@ fi
 if [ "$WITH_FIREFOX" -eq 1 ]; then
     LAYERS+=("$FIREFOX_STAGING:scripts/build-firefox-amd64.sh")
 fi
-for layer in "${LAYERS[@]}"; do
-    if [ ! -d "${layer%%:*}/usr" ]; then
-        echo "ERROR: missing package layer ${layer%%:*}; run ./${layer##*:} first" >&2
-        exit 1
-    fi
-done
+if [ "$MAKE_INITRAMFS" -eq 1 ]; then
+    for layer in "${LAYERS[@]}"; do
+        if [ ! -d "${layer%%:*}/usr" ]; then
+            echo "ERROR: missing package layer ${layer%%:*}; run ./${layer##*:} first" >&2
+            exit 1
+        fi
+    done
+fi
 
 case "$BUILD_DIR" in
     ''|/|"$SCRIPT_DIR")
@@ -134,19 +150,20 @@ if [ ! -f "$UI2_SOURCE/ui/vml_compiled.v" ] || \
     exit 1
 fi
 
-echo "==> Staging Alpine's prebuilt amd64 userland and toolchain..."
-VINIX_AMD64_USERLAND_BUILD_DIR="$USERLAND_DIR" VINIX_ALPINE_DEVTOOLS=1 \
-    "$SCRIPT_DIR/scripts/build-userland-amd64.sh"
-# Existing/custom sysroots must use the optimized allocator for the static desktop.
-"$SCRIPT_DIR/build-support/musl/stage" --arch x86_64 --staging "$SYSROOT"
+if [ "$gcc_triplet" = x86_64-alpine-linux-musl ]; then
+    echo "==> Staging Alpine's prebuilt amd64 userland and toolchain..."
+    VINIX_AMD64_USERLAND_BUILD_DIR="$USERLAND_DIR" VINIX_ALPINE_DEVTOOLS=1 \
+        "$SCRIPT_DIR/scripts/build-userland-amd64.sh"
+    "$SCRIPT_DIR/build-support/musl/stage" --arch x86_64 --staging "$SYSROOT"
+fi
 if [ ! -f "$SYSROOT/usr/lib/libc.a" ] || [ ! -d "$SYSROOT/usr/include" ]; then
-    echo "ERROR: Alpine development sysroot is incomplete: $SYSROOT" >&2
+    echo "ERROR: development sysroot is incomplete: $SYSROOT" >&2
     exit 1
 fi
-GCCLIB="$(find "$SYSROOT/usr/lib/gcc/x86_64-alpine-linux-musl" \
+GCCLIB="$(find "$SYSROOT/usr/lib/gcc/$gcc_triplet" \
     -mindepth 1 -maxdepth 1 -type d 2>/dev/null | LC_ALL=C sort | tail -n1)"
 if [ -z "$GCCLIB" ] || [ ! -f "$GCCLIB/libgcc.a" ]; then
-    echo "ERROR: Alpine GCC runtime not found below $SYSROOT/usr/lib/gcc" >&2
+    echo "ERROR: GCC runtime not found below $SYSROOT/usr/lib/gcc/$gcc_triplet" >&2
     exit 1
 fi
 
@@ -196,6 +213,10 @@ echo "==> Compiling for x86_64-linux-musl..."
 
 VFLAGS="${VFLAGS:-} -nocache" V="$V" "$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/desktop/tools/build-services.v" \
     --arch=amd64 --sysroot="$SYSROOT" --output="$BUILD_DIR/services"
+
+if [ "$MAKE_INITRAMFS" -eq 0 ]; then
+    exit 0
+fi
 
 echo "==> Staging the amd64 desktop initramfs..."
 STAGING="$BUILD_DIR/initramfs-root"

@@ -337,6 +337,11 @@ cross-builds the helpers independently of the desktop. Native tests can select
 their helper directory with `VINIX_SESSION_BIN_DIR`; installed sessions use
 `/usr/bin`.
 
+To compile the compositor and services with the Vinix package SDK, pass
+`--no-initramfs` to the desktop builder. Set `VINIX_AMD64_SYSROOT` or
+`VINIX_AARCH64_SYSROOT` to the corresponding vpac-installed root containing
+musl and GCC.
+
 VOffice is not built with the image. `../scripts/build-voffice-aarch64.sh` uses
 `tools/build_voffice` and `tools/ui2_vinix_backend.v` to cross-compile
 Writer and Calc as static musl applications from `VINIX_OFFICE_SOURCE`, a

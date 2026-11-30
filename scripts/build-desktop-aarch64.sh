@@ -320,6 +320,7 @@ for arg in "$@"; do
         --wifi-bundle=*) WIFI_BUNDLE="${arg#*=}" ;;
         --help|-h)
             echo "usage: $0 [--no-initramfs] [--compact-initramfs] [--with-firefox] [--with-chromium] [--with-libreoffice] [--with-minecraft] [--with-opengothic] [--with-dota2] [--with-asahi-gpu] [--with-x86-translation] [--with-steam] [--with-qemu-system] [--with-android] [--with-roblox] [--wifi-bundle=DIR] [--with-python] [--with-v] [--with-oh-my-zsh]"
+            echo "  --no-initramfs builds the desktop and services only; VINIX_AARCH64_SYSROOT can select the installed Vinix SDK"
             echo "  --compact-initramfs stages the desktop, pkg and GCC"
             echo "  --with-python adds Python 3 to a compact image; otherwise pkg install python3"
             echo "  --with-v adds the V compiler with TCC to a compact image, with the desktop"
@@ -352,6 +353,16 @@ for arg in "$@"; do
             ;;
     esac
 done
+
+gcc_triplet=aarch64-alpine-linux-musl
+if [ -d "$SYSROOT/usr/lib/gcc/aarch64-linux-musl" ]; then
+    if [ "$MAKE_INITRAMFS" -eq 0 ]; then
+        gcc_triplet=aarch64-linux-musl
+    elif [ ! -d "$SYSROOT/usr/lib/gcc/$gcc_triplet" ]; then
+        echo "ERROR: use --no-initramfs when compiling against the Vinix SDK" >&2
+        exit 1
+    fi
+fi
 
 # X11 serves only the Linux applications the desktop hosts on Xvfb; native
 # applications, and OpenGL through a GPU driver's EGL, do without it. A compact
@@ -500,19 +511,19 @@ if [ "$MAKE_INITRAMFS" -eq 1 ] && [ "$WITH_V" -eq 1 ] &&
     fi
 fi
 
-# ── The Alpine musl sysroot ──
-# The desktop is static, so its build sysroot needs the same allocator as apps.
-"$SCRIPT_DIR/build-support/musl/stage" --arch aarch64 --staging "$SYSROOT"
+# The desktop and its helpers link against the selected musl SDK.
+if [ "$gcc_triplet" = aarch64-alpine-linux-musl ]; then
+    "$SCRIPT_DIR/build-support/musl/stage" --arch aarch64 --staging "$SYSROOT"
+fi
 
 if [ ! -f "$SYSROOT/usr/lib/libc.a" ] || [ ! -d "$SYSROOT/usr/include" ]; then
-    echo "ERROR: Alpine development sysroot is incomplete: $SYSROOT"
-    echo "Run ./scripts/build-userland-aarch64.sh first."
+    echo "ERROR: development sysroot is incomplete: $SYSROOT" >&2
     exit 1
 fi
-GCCLIB="$(find "$SYSROOT/usr/lib/gcc/aarch64-alpine-linux-musl" \
+GCCLIB="$(find "$SYSROOT/usr/lib/gcc/$gcc_triplet" \
     -mindepth 1 -maxdepth 1 -type d 2>/dev/null | LC_ALL=C sort | tail -n1)"
 if [ -z "$GCCLIB" ] || [ ! -f "$GCCLIB/libgcc.a" ]; then
-    echo "ERROR: Alpine GCC runtime not found below $SYSROOT/usr/lib/gcc"
+    echo "ERROR: GCC runtime not found below $SYSROOT/usr/lib/gcc/$gcc_triplet" >&2
     exit 1
 fi
 

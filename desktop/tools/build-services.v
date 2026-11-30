@@ -154,7 +154,8 @@ fn main() {
 	mut gcc := ''
 	if arch != 'native' {
 		triple := if arch == 'arm64' { 'aarch64' } else { 'x86_64' }
-		base := sysroot + '/usr/lib/gcc/' + triple + '-alpine-linux-musl'
+		vinix_base := sysroot + '/usr/lib/gcc/' + triple + '-linux-musl'
+		base := if os.is_dir(vinix_base) { vinix_base } else { sysroot + '/usr/lib/gcc/' + triple + '-alpine-linux-musl' }
 		mut versions := os.ls(base)!
 		versions.sort()
 		for version in versions {
@@ -166,7 +167,7 @@ fn main() {
 		}
 	}
 	// Cache only service source/modules and the selected compiler/runtime inputs.
-	mut inputs := [compiler, arch, sysroot, clang]
+	mut inputs := [compiler, arch, sysroot, clang, gcc]
 	mut runtime_sources := []string{}
 	process_runtime := os.dir(compiler) + '/vlib/os/execute_capture_nix.c'
 	if os.is_file(process_runtime) {
