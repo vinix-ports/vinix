@@ -124,12 +124,11 @@ fn (mut d Desktop) configure_display_outputs(fb &Framebuffer) {
 
 fn (mut d Desktop) recover_display_outputs(fb &Framebuffer) {
 	d.capture_shell_session()
-	old := d.canvas.pixels
 	desktop_physical_width = fb.virtual_width()
 	desktop_physical_height = fb.virtual_height()
 	scale := desktop_current_scale()
-	d.canvas = new_scaled_canvas(desktop_scaled_extent(fb.virtual_width(), scale), desktop_scaled_extent(fb.virtual_height(), scale), fb.virtual_width(), fb.virtual_height(), scale)
-	unsafe { free(voidptr(old)) }
+	d.canvas.release()
+	d.canvas = new_screen_canvas(desktop_scaled_extent(fb.virtual_width(), scale), desktop_scaled_extent(fb.virtual_height(), scale), fb.virtual_width(), fb.virtual_height(), scale)
 	d.configure_display_outputs(fb)
 	d.apply_session_placements()
 	d.pointer_x = d.canvas.width / 2
@@ -139,6 +138,23 @@ fn (mut d Desktop) recover_display_outputs(fb &Framebuffer) {
 	d.close_window_overlays()
 	d.drag = Drag{}
 	d.dirty = true
+}
+
+fn (mut d Desktop) refresh_display_outputs(mut fb Framebuffer, primary_path string, now i64) bool {
+	if now - d.session.last_output_check < 2000 { return false }
+	d.session.last_output_check = now
+	if !fb.output_geometry_changed() { return false }
+	mut next := open_desktop_outputs(primary_path) or {
+		unsafe { err.free() }
+		return false
+	}
+	// Keep the console in graphics mode while exchanging framebuffer mappings.
+	next.graphics_claimed = fb.graphics_claimed
+	fb.graphics_claimed = false
+	fb.close()
+	fb = next
+	d.recover_display_outputs(&fb)
+	return true
 }
 
 fn (d &Desktop) window_display_area(index int) sessioncore.Rect {

@@ -18,6 +18,9 @@
 // floating point: a float is taken apart as the 32 bits it is.
 module core
 
+pub const key_msld = u32(0x4d534c44) // MSLD  lid closed
+pub const key_mbse = u32(0x4d425345) // MBSE  system power event
+
 // The battery.
 pub const key_b0rm = u32(0x4230524d) // B0RM  remaining charge, mAh
 pub const key_b0fc = u32(0x42304643) // B0FC  charge when full, mAh
@@ -61,6 +64,18 @@ pub const flag_writable = u8(0x40)
 // The key of fan `index` whose last two characters are `a` and `b`.
 pub fn fan_key(index int, a u8, b u8) u32 {
 	return (u32(`F`) << 24) | (u32(`0` + u8(index)) << 16) | (u32(a) << 8) | u32(b)
+}
+
+// The key of the SMC's pin `pin`, gP and its number in two hexadecimal digits,
+// and what is written there to drive it (drivers/gpio/gpio-macsmc.c).
+pub const gpio_pins = u32(256)
+pub const gpio_output = u32(1) << 24
+
+pub fn gpio_key(pin u32) u32 {
+	high := (pin >> 4) & 15
+	low := pin & 15
+	digits := '0123456789abcdef'
+	return (u32(`g`) << 24) | (u32(`P`) << 16) | (u32(digits[high]) << 8) | u32(digits[low])
 }
 
 // A key as the four characters it is, into `out`.

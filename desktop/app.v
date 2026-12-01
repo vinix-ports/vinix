@@ -41,11 +41,14 @@ struct AppFactory {
 	poll_interval_ms  u64
 	keyboard          bool
 	pointer           bool
+	single_instance   bool
 	launch_top_right  bool
 	hide_body_cursor  bool
 	// A standalone app implements the pipe protocol in its own executable; it
 	// therefore has no factory callback in the compositor's multicall binary.
 	standalone        bool
+	// A framebuffer client makes its own window over the session socket.
+	framebuffer_client bool
 	// Only the built-in Color Meter can request bounded canvas sampling and
 	// colour clipboard values. Ordinary and external clients have no access.
 	desktop_services bool
@@ -76,7 +79,8 @@ const app_start_actions = ['start.launch.0', 'start.launch.1', 'start.launch.2',
 	'start.launch.24', 'start.launch.25', 'start.launch.26', 'start.launch.27', 'start.launch.28', 'start.launch.29', 'start.launch.30',
 	'start.launch.31', 'start.launch.32', 'start.launch.33',
 	'start.launch.34', 'start.launch.35', 'start.launch.36',
-	'start.launch.37', 'start.launch.38', 'start.launch.39', 'start.launch.40', 'start.launch.41', 'start.launch.42', 'start.launch.43', 'start.launch.44', 'start.launch.45', 'start.launch.46', 'start.launch.47', 'start.launch.48', 'start.launch.49']
+	'start.launch.37', 'start.launch.38', 'start.launch.39', 'start.launch.40', 'start.launch.41', 'start.launch.42', 'start.launch.43', 'start.launch.44', 'start.launch.45', 'start.launch.46', 'start.launch.47', 'start.launch.48', 'start.launch.49',
+	'start.launch.50', 'start.launch.51', 'start.launch.52']
 const app_shortcut_actions = ['shortcut.0', 'shortcut.1', 'shortcut.2', 'shortcut.3', 'shortcut.4',
 	'shortcut.5', 'shortcut.6', 'shortcut.7', 'shortcut.8', 'shortcut.9', 'shortcut.10', 'shortcut.11',
 	'shortcut.12', 'shortcut.13', 'shortcut.14', 'shortcut.15', 'shortcut.16', 'shortcut.17',
@@ -84,7 +88,8 @@ const app_shortcut_actions = ['shortcut.0', 'shortcut.1', 'shortcut.2', 'shortcu
 	'shortcut.24', 'shortcut.25', 'shortcut.26', 'shortcut.27', 'shortcut.28', 'shortcut.29', 'shortcut.30',
 	'shortcut.31', 'shortcut.32', 'shortcut.33',
 	'shortcut.34', 'shortcut.35', 'shortcut.36',
-	'shortcut.37', 'shortcut.38', 'shortcut.39', 'shortcut.40', 'shortcut.41', 'shortcut.42', 'shortcut.43', 'shortcut.44', 'shortcut.45', 'shortcut.46', 'shortcut.47', 'shortcut.48', 'shortcut.49']
+	'shortcut.37', 'shortcut.38', 'shortcut.39', 'shortcut.40', 'shortcut.41', 'shortcut.42', 'shortcut.43', 'shortcut.44', 'shortcut.45', 'shortcut.46', 'shortcut.47', 'shortcut.48', 'shortcut.49',
+	'shortcut.50', 'shortcut.51', 'shortcut.52']
 
 // available_apps is what the Start menu and wallpaper offer. The native
 // Calculator includes space below its ui2 keypad for memory and result history.
@@ -128,8 +133,9 @@ const available_apps = [
 	AppFactory{
 		title: 'Terminal'
 		icon: 'asset:terminal'
-		width: 560
-		height: 340
+		// Leave room for an 80×24 PTY after the title bar and padding.
+		width: 672
+		height: 440
 		process_name: 'vinix-terminal'
 		polling: true
 		// Key input gets one immediate poll. If that races PTY echo, come back
@@ -147,6 +153,7 @@ const available_apps = [
 		width: 696
 		height: 410
 		process_name: 'vinix-settings'
+		single_instance: true
 		keyboard: true
 		pointer: true
 		polling: true
@@ -684,6 +691,33 @@ const available_apps = [
 		keyboard: true
 		pointer: true
 		standalone: true
+	},
+	AppFactory{
+		title: 'Vendetta'
+		icon: 'asset:mpv'
+		process_name: 'vendetta'
+		framebuffer_client: true
+		single_instance: true
+	},
+	AppFactory{
+		title: 'FuseCode'
+		icon: '/usr/bin/assets/fusecode.png'
+		process_name: 'fusecode'
+		framebuffer_client: true
+		single_instance: true
+	},
+	AppFactory{
+		title: 'Vinix AirDrop'
+		icon: 'builtin:network_wifi'
+		width: 600
+		height: 510
+		process_name: 'vinix-airdrop'
+		standalone: true
+		single_instance: true
+		polling: true
+		poll_interval_ms: 200
+		keyboard: true
+		pointer: true
 	},
 ]
 

@@ -4,12 +4,11 @@
 @[has_globals]
 module dcp
 
-// Minimal, real IOMFB client for the t8103 internal panel backlight.
+// IOMFB client for the t8103 internal display.
 //
-// Vinix still scans out through the framebuffer inherited from m1n1.  This
-// client deliberately does not modeset or replace that surface.  It boots the
-// internal DCP, completes the firmware's normal IOMFB callback handshake and
-// submits surface-less swaps containing only the versioned backlight fields.
+// The client boots the internal DCP and submits versioned backlight swaps.
+// With native modesetting enabled, it can also present the inherited m1n1
+// framebuffer at a timing advertised by firmware.
 
 import apple.rtkit
 import apple.dart
@@ -17,6 +16,7 @@ import aarch64.cpu
 import aarch64.kio
 import aarch64.pmgr
 import aarch64.timer
+import devcore
 import devicetree
 import event
 import event.eventstruct
@@ -29,7 +29,6 @@ import time
 const real_iomfb_endpoint = u8(0x37)
 const real_iomfb_shmem_size = u64(0x100000)
 const real_iomfb_alignment = u64(0x40)
-const real_dart_page_size = u64(0x4000)
 const real_rpc_timeout_ns = u64(2_000_000_000)
 const real_boot_timeout_ns = u64(12_000_000_000)
 const real_max_call_depth = 8
@@ -39,6 +38,8 @@ const real_max_brightness_failures = 3
 const real_worker_period_ns = i64(20_000_000)
 const real_asc_cpu_control = u64(0x44)
 const real_asc_cpu_run = u32(1 << 4)
+// Linux-Aurora found that J313 firmware rejects 395 nits and higher.
+const j313_write_limit_nits = u32(394)
 
 enum RealFirmware {
 	v12_3
@@ -49,6 +50,11 @@ struct RealMapping {
 	phys u64
 	iova u64
 	size u64
+}
+
+struct RealPanelLimits {
+	maximum_nits     u32
+	write_limit_nits u32
 }
 
 struct RealPlan {
@@ -63,7 +69,7 @@ mut:
 	disp_sid                 u8
 	dcp_iova_base            u64
 	dcp_iova_size            u64
-	maximum_nits             u32
+	panel                    RealPanelLimits
 	clock_hz                 u64
 	registers                []devicetree.DTReg
 	bandwidth_scratch        u32
@@ -123,7 +129,7 @@ mut:
 	async_channel            RealChannel
 	oob_async                RealChannel
 	buffers                  [real_max_buffers]RealBuffer
-	maximum_nits             u32
+	panel                    RealPanelLimits
 	clock_hz                 u64
 	brightness_scale         u32
 	actual_raw_nits          u32
@@ -134,6 +140,7 @@ mut:
 	poisoned                 bool
 	brightness_failures      u32
 	device                   &backlight.Backlight = unsafe { nil }
+	native_panel             &NativePanel = unsafe { nil }
 	wake                     eventstruct.Event
 }
 
@@ -192,7 +199,7 @@ fn discover_firmware(node &devicetree.DTNode) ?RealFirmware {
 	return none
 }
 
-fn discover_panel(node &devicetree.DTNode) ?u32 {
+fn discover_panel(node &devicetree.DTNode) ?RealPanelLimits {
 	for child in node.children {
 		if !node_enabled(child) {
 			continue
@@ -206,43 +213,42 @@ fn discover_panel(node &devicetree.DTNode) ?u32 {
 				println('dcp-backlight: panel maximum is invalid')
 				return none
 			}
-			return maximum
+			write_limit := if maximum > j313_write_limit_nits
+				&& has_compatible(child, 'apple,panel-j313') {
+				j313_write_limit_nits
+			} else {
+				maximum
+			}
+			return RealPanelLimits{maximum, write_limit}
 		}
 	}
 	println('dcp-backlight: internal panel node not found')
 	return none
 }
 
-fn discover_iommu(node &devicetree.DTNode) ?(&devicetree.DTNode, u8) {
+fn discover_iommu(node &devicetree.DTNode) ?(&devicetree.DTNode, DcpDartSpecifier) {
 	cells := devicetree.get_u32_array(node, 'iommus') or { return none }
 	defer {
 		unsafe { cells.free() }
 	}
-	if cells.len != 2 || cells[1] > 15 {
+	if cells.len == 0 {
 		return none
 	}
 	provider := devicetree.find_phandle(cells[0]) or { return none }
 	if !has_compatible(provider, 'apple,t8103-dart') {
 		return none
 	}
-	return provider, u8(cells[1])
+	argument_count := devicetree.get_u32(provider, '#iommu-cells') or { return none }
+	specifier := dcp_dart_specifier(cells, argument_count) or { return none }
+	return provider, specifier
 }
 
-fn discover_dma_range(node &devicetree.DTNode) ?(u64, u64) {
+fn discover_legacy_dma_window(node &devicetree.DTNode) ?DcpDmaWindow {
 	cells := devicetree.get_u32_array(node, 'apple,dma-range') or { return none }
 	defer {
 		unsafe { cells.free() }
 	}
-	if cells.len != 4 {
-		return none
-	}
-	base := (u64(cells[0]) << 32) | u64(cells[1])
-	size := (u64(cells[2]) << 32) | u64(cells[3])
-	if size < 0x20000000 || base >= (u64(1) << 36)
-		|| size > (u64(1) << 36) - base {
-		return none
-	}
-	return base, size
+	return dcp_dma_window(cells)
 }
 
 fn append_reserved_mappings(node &devicetree.DTNode, display bool, mut plan RealPlan) bool {
@@ -359,7 +365,7 @@ fn discover_real_plan() ?RealPlan {
 		return none
 	}
 	firmware := discover_firmware(node) or { return none }
-	maximum := discover_panel(node) or { return none }
+	panel := discover_panel(node) or { return none }
 	clock_node := devicetree.get_phandle_node(node, 'clocks', 0) or { return none }
 	clock_hz := devicetree.get_u32(clock_node, 'clock-frequency') or { return none }
 	if clock_hz == 0 {
@@ -375,7 +381,10 @@ fn discover_real_plan() ?RealPlan {
 	if mailbox_regs.len == 0 || !has_compatible(mailbox_node, 'apple,asc-mailbox-v4') {
 		return none
 	}
-	dcp_dart_node, dcp_sid := discover_iommu(node) or { return none }
+	dcp_dart_node, dcp_iommu := discover_iommu(node) or {
+		println('dcp-backlight: invalid DCP DART binding')
+		return none
+	}
 	dcp_dart_regs := devicetree.get_translated_reg_ranges(dcp_dart_node) or { return none }
 	defer {
 		unsafe { dcp_dart_regs.free() }
@@ -383,14 +392,28 @@ fn discover_real_plan() ?RealPlan {
 	if dcp_dart_regs.len == 0 {
 		return none
 	}
-	dcp_base, dcp_size := discover_dma_range(dcp_dart_node) or { return none }
+	dcp_window := if dcp_iommu.window.size == 0 {
+		discover_legacy_dma_window(dcp_dart_node) or {
+			println('dcp-backlight: missing or invalid DCP DART DMA window')
+			return none
+		}
+	} else {
+		dcp_iommu.window
+	}
+	if dcp_window.size < 0x20000000 {
+		println('dcp-backlight: DCP DART DMA window is too small')
+		return none
+	}
 	piodma := find_named_child(node, 'piodma') or { return none }
-	disp_dart_node, disp_sid := discover_iommu(piodma) or { return none }
+	disp_dart_node, disp_iommu := discover_iommu(piodma) or {
+		println('dcp-backlight: invalid PIODMA DART binding')
+		return none
+	}
 	disp_dart_regs := devicetree.get_translated_reg_ranges(disp_dart_node) or { return none }
 	defer {
 		unsafe { disp_dart_regs.free() }
 	}
-	if disp_dart_regs.len == 0 || disp_sid != 4 {
+	if disp_dart_regs.len == 0 || disp_iommu.sid != 4 {
 		println('dcp-backlight: PIODMA stream is not display DART SID 4')
 		return none
 	}
@@ -412,12 +435,12 @@ fn discover_real_plan() ?RealPlan {
 		coproc: coproc
 		mailbox: mailbox_regs[0]
 		dcp_dart: dcp_dart_regs[0]
-		dcp_sid: dcp_sid
+		dcp_sid: dcp_iommu.sid
 		disp_dart: disp_dart_regs[0]
-		disp_sid: disp_sid
-		dcp_iova_base: dcp_base
-		dcp_iova_size: dcp_size
-		maximum_nits: maximum
+		disp_sid: disp_iommu.sid
+		dcp_iova_base: dcp_window.base
+		dcp_iova_size: dcp_window.size
+		panel: panel
 		clock_hz: clock_hz
 	}
 	for index, name in reg_names {
@@ -966,6 +989,13 @@ fn (mut transport RealTransport) dispatch_callback(id u32, input u64, input_len 
 	if output_len > 0 {
 		unsafe { C.memset(voidptr(output), 0, output_len) }
 	}
+	if transport.native_panel != unsafe { nil } {
+		first := if transport.firmware == .v12_3 { u32(122) } else { u32(126) }
+		if id >= first && id <= first + 2 {
+			return set_bool_output(output, output_len,
+				transport.native_panel.property_callback(id - first, input, input_len))
+		}
+	}
 	match id {
 		0, 1 {
 			return set_bool_output(output, output_len, true)
@@ -1178,14 +1208,23 @@ fn (mut transport RealTransport) dispatch_callback(id u32, input u64, input_len 
 			return true
 		}
 		589 {
+			if transport.native_panel != unsafe { nil } && transport.native_panel.waiting_swap {
+				if input_len < 4 { return false }
+				if read_le32_at(input) == transport.native_panel.swap_id {
+					transport.native_panel.swap_complete = true
+				}
+			}
 			return true
 		}
 		591 {
 			return true
 		}
 		593 {
+			if input_len < 1 {
+				return false
+			}
 			if transport.device != unsafe { nil } {
-				event.trigger(mut transport.wake, false)
+				transport.device.reapply()
 			}
 			return true
 		}
@@ -1311,6 +1350,23 @@ fn (mut transport RealTransport) wait_initialized() bool {
 	return false
 }
 
+// The power-on reply and the backlight callbacks are separate messages.
+// Keep servicing the endpoint until the driver has enough data to publish.
+fn (mut transport RealTransport) wait_backlight_ready() bool {
+	deadline := timer.get_ns() + real_rpc_timeout_ns
+	for !transport.poisoned {
+		if transport.service_matched && transport.have_scale {
+			return true
+		}
+		if timer.get_ns() >= deadline {
+			break
+		}
+		transport.receive_one()
+		asm volatile aarch64 { yield ; ; ; memory }
+	}
+	return false
+}
+
 fn (mut transport RealTransport) start_iomfb() bool {
 	if !transport.rtk.start_endpoint(real_iomfb_endpoint) {
 		return false
@@ -1423,7 +1479,10 @@ fn real_backlight_worker() {
 		poll_timer.disarm()
 		for transport.receive_one() {
 		}
-		if !transport.poisoned {
+		if !transport.poisoned && transport.native_panel != unsafe { nil } {
+			transport.run_native_modeset()
+		}
+		if !transport.poisoned && transport.device != unsafe { nil } {
 			if transport.submit_brightness() {
 				transport.brightness_failures = 0
 			} else {
@@ -1440,30 +1499,39 @@ fn real_backlight_worker() {
 	if transport.device != unsafe { nil } {
 		transport.device.set_online(false)
 	}
+	if transport.native_panel != unsafe { nil } {
+		transport.native_panel.finish(.faulted, transport.native_panel.active)
+	}
 	println('dcp-backlight: transport stopped after firmware/protocol failure')
 	unsafe { free(poll_timer) }
 	sched.dequeue_and_die()
 }
 
-fn start_real_backlight(mut transport RealTransport) bool {
-	if !transport.service_matched || !transport.have_scale {
+// Suspend to idle preserves the transport and scanout. Give firmware the
+// last brightness request again in case it dropped its applied level.
+pub fn restore_panel_brightness() {
+	mut transport := real_panel_transport
+	if transport != unsafe { nil } && transport.device != unsafe { nil } {
+		transport.device.reapply()
+	}
+}
+
+fn register_real_backlight(mut transport RealTransport) {
+	if !transport.wait_backlight_ready() {
 		println('dcp-backlight: firmware did not publish a usable backlight service/scale')
-		return false
+		return
 	}
 	layout := if transport.firmware == .v12_3 {
 		backlight.Layout.v12_3
 	} else {
 		backlight.Layout.v13_3
 	}
-	device := backlight.register_panel(layout, transport.maximum_nits, transport.brightness_scale, transport.actual_raw_nits, transport.have_actual, voidptr(transport), real_backlight_notify) or {
+	device := backlight.register_panel(layout, transport.panel.maximum_nits, transport.panel.write_limit_nits, transport.brightness_scale, transport.actual_raw_nits, transport.have_actual, voidptr(transport), real_backlight_notify) or {
 		println('dcp-backlight: failed to register /dev/apple-panel-bl')
-		return false
+		return
 	}
 	transport.device = device
-	real_panel_transport = transport
-	spawn real_backlight_worker()
-	C.printf(c'dcp-backlight: /dev/apple-panel-bl online (max %u nits, scale %u)\n', transport.maximum_nits, transport.brightness_scale)
-	return true
+	C.printf(c'dcp-backlight: /dev/apple-panel-bl online (write limit %u nits, scale %u)\n', transport.panel.write_limit_nits, transport.brightness_scale)
 }
 
 // Called by the opt-in DCP probe after devtmpfs and the scheduler are live.
@@ -1488,7 +1556,7 @@ fn initialise_real_backlight() bool {
 		disp_dart: dart.new_dart(plan.disp_dart.base, plan.disp_sid)
 		next_dcp_iova: plan.dcp_iova_base + 0x10000000
 		dcp_iova_end: plan.dcp_iova_base + plan.dcp_iova_size
-		maximum_nits: plan.maximum_nits
+		panel: plan.panel
 		clock_hz: plan.clock_hz
 		bandwidth_scratch: plan.bandwidth_scratch
 		bandwidth_scratch_offset: plan.bandwidth_scratch_offset
@@ -1541,9 +1609,31 @@ fn initialise_real_backlight() bool {
 		println('dcp-backlight: RTKit boot failed')
 		return false
 	}
+	if devcore.boot_flag('vinix.apple_dcp_modeset=', false) {
+		transport.native_panel = discover_native_panel() or {
+			println('dcp: no supported native panel or boot scanout mapping')
+			unsafe { nil }
+		}
+	}
+	mut keep_native := false
+	defer {
+		if !keep_native && transport.native_panel != unsafe { nil } {
+			memory.free(transport.native_panel.property)
+			memory.free(transport.native_panel)
+			transport.native_panel = unsafe { nil }
+		}
+	}
 	if !transport.start_iomfb() || transport.poisoned {
 		println('dcp-backlight: IOMFB initialization failed')
 		return false
 	}
-	return start_real_backlight(mut transport)
+	register_real_backlight(mut transport)
+	if transport.poisoned || (transport.device == unsafe { nil } && transport.native_panel == unsafe { nil }) {
+		return false
+	}
+	transport.publish_native_panel()
+	keep_native = true
+	real_panel_transport = transport
+	spawn real_backlight_worker()
+	return true
 }

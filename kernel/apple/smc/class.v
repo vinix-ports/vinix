@@ -42,17 +42,15 @@
 // is the power supply class's business, which waits for five seconds of
 // agreement before it acts.
 //
-// Writing. One key is ever written, CHWA, and only when a program writes
-// charge_control_end_threshold: 80 or 100, the two values that key has. The
-// request is handed to the thread, which writes, reads the key back and
-// reports whether it took.
+// Telemetry writes CHWA when a program sets charge_control_end_threshold
+// to 80 or 100, the two values that key has.
+// The request is handed to the thread, which writes, reads the key back and
+// reports whether it took. The same worker handles gPxx pin writes for
+// the devices the SMC powers and MBSE for the final platform shutdown.
 //
 // Sleep. The driver is on the device list (platform, `apple-smc`, driver
-// `macsmc`) so that it is told of a sleep: the thread then leaves the SMC
-// alone until the machine is back, and what it last published stands
-// meanwhile, since nothing of the kernel's should take a sleep for a sensor
-// that failed. Nothing of the SMC's can end a sleep here: its notifications
-// are not switched on.
+// `macsmc`). The thread parks telemetry during sleep and refreshes it on
+// resume. With lid polling enabled, it still reads MSLD as a wake source.
 //
 // `vinix.apple_smc=` on the command line takes words, with commas between:
 // `legacy` leaves all of this out and the two device nodes as they always
@@ -125,6 +123,10 @@ mut:
 	filter    smccore.Filter
 	passed    bool
 	passed_at u64
+	lid_poll   bool
+	lid_known  bool
+	lid_closed bool
+	lid_errors u8
 
 	// Everybody's, under `l`.
 	l            klock.Lock
@@ -158,6 +160,15 @@ mut:
 	limit_state  u32
 	limit_wanted u64
 	limit_result i32
+	// The same for a pin, or another word somebody asked for.
+	pin_busy   u32
+	pin_state  u32
+	pin_key    u32
+	pin_value  u32
+	pin_result i32
+	// The platform asks the worker to issue the final shutdown sequence.
+	power_off_state u32
+	pmu             Pmu
 
 	// What was registered, once.
 	has_battery bool
@@ -241,9 +252,6 @@ fn class_probe(mut dev Battery, simulated bool, capacity i32) {
 		class.no_limit = has_word(choice, 'nolimit')
 	}
 	smc_class = class
-	if !class.enabled {
-		return
-	}
 	mut wired := false
 	$if applesmc_selftest ? {
 		wired = selftest_shmem(dev.state)
@@ -257,6 +265,12 @@ fn class_probe(mut dev Battery, simulated bool, capacity i32) {
 	if !wired {
 		class.enabled = false
 		print('apple-smc: no way into the shared memory; power supplies, sensors and fans left out\n')
+	}
+	if wired {
+		class.pmu = probe_pmu()
+	}
+	class.probe_lid(dev.state)
+	if !class.enabled {
 		return
 	}
 	failure := smccore.discover(dev.state, mut class.machine, class.no_sensors, class.no_limit)
@@ -485,7 +499,7 @@ fn (mut class Class) tell_supplies() {
 	}
 }
 
-// Whether the thread is to leave the SMC alone on this turn.
+// Whether the thread is to leave telemetry and user requests parked.
 fn (mut class Class) stay_parked() bool {
 	if katomic.load(&class.park) != 0 {
 		katomic.store(mut &class.parked, u32(1))
@@ -523,6 +537,15 @@ fn (mut class Class) round(state voidptr, capacity i32, flags u32, voltage i32, 
 			}
 			katomic.store(mut &class.limit_state, limit_done)
 		}
+		if failure == 0 && katomic.cas(mut &class.pin_state, limit_asked, limit_taken) {
+			mut bytes := [4]u8{}
+			for i in 0 .. 4 {
+				bytes[i] = u8(class.pin_value >> u32(8 * i))
+			}
+			class.pin_result = smccore.vinix_smc_write_key(state, class.pin_key, 4, &bytes[0])
+			failure = smccore.vinix_smc_failure(state)
+			katomic.store(mut &class.pin_state, limit_done)
+		}
 		if failure == 0 {
 			now := C.vinix_smc_counter()
 			if back {
@@ -544,6 +567,7 @@ fn (mut class Class) round(state voidptr, capacity i32, flags u32, voltage i32, 
 
 // The thread is ending: the SMC stopped answering.
 fn (mut class Class) gone() {
+	class.lose_lid()
 	failure := smccore.vinix_smc_failure(battery_device.state)
 	class.l.acquire()
 	class.failed = true
@@ -691,6 +715,78 @@ fn battery_set_limit(context voidptr, percent u64) u64 {
 	return limit_errno(result)
 }
 
+// Drive a pin of the SMC, for a driver whose device hangs on one: 0, or an errno.
+// May sleep. ENODEV where there is no SMC, or one this kernel may not write to.
+pub fn set_pin(pin u32, on bool) u64 {
+	if pin >= smccore.gpio_pins {
+		return errno.enodev
+	}
+	return write_pin(smccore.gpio_key(pin), smccore.gpio_output | if on { u32(1) } else { u32(0) })
+}
+
+// The same for a pin that is driven by another word than CMD_OUTPUT. iBoot's tree gives
+// the key and the word of those, as a function pKW4 of the node that needs it: the word
+// with the level, 0 or 1, in its low half (the M5's N1, apcie0/pci-bridge0).
+pub fn write_pin(key u32, value u32) u64 {
+	if key >> 24 != u32(`g`) {
+		return errno.enodev
+	}
+	return write_word(key, value)
+}
+
+// What the machine is about to do, or is to do at once (Linux, macsmc-reboot.c).
+pub enum MachineState as u32 {
+	will_restart = 0x72657374 // rest
+	restart      = 0x70687261 // phra
+	will_be_off  = 0x6f666677 // offw
+	off          = 0x6f666631 // off1
+}
+
+// Tell the SMC of it. 0, or an errno; of the two that are done at once nothing may come
+// back. May sleep.
+pub fn set_machine_state(state MachineState) u64 {
+	return write_word(smccore.key_mbse, u32(state))
+}
+
+// Whether there is an SMC that can be told anything.
+pub fn writable() bool {
+	return smc_class != unsafe { nil } && smc_class.enabled && katomic.load(&smc_class.ended) == 0
+}
+
+fn write_word(key u32, value u32) u64 {
+	mut class := smc_class
+	if class == unsafe { nil } || !class.enabled {
+		return errno.enodev
+	}
+	if katomic.load(&class.ended) != 0 {
+		return errno.eio
+	}
+	if !katomic.cas(mut &class.pin_busy, u32(0), u32(1)) {
+		return errno.ebusy
+	}
+	class.pin_key = key
+	class.pin_value = value
+	katomic.store(mut &class.pin_state, limit_asked)
+	mut waited := u64(0)
+	for katomic.load(&class.pin_state) != limit_done && waited < limit_wait_ms
+		&& katomic.load(&class.ended) == 0 {
+		devcore.sleep_ms(5)
+		waited += 5
+	}
+	// One not taken up is withdrawn. One taken up and not answered leaves the
+	// way closed, so that its answer is not taken for another's.
+	if katomic.load(&class.pin_state) != limit_done {
+		if katomic.cas(mut &class.pin_state, limit_asked, limit_idle) {
+			katomic.store(mut &class.pin_busy, u32(0))
+		}
+		return errno.eio
+	}
+	result := class.pin_result
+	katomic.store(mut &class.pin_state, limit_idle)
+	katomic.store(mut &class.pin_busy, u32(0))
+	return limit_errno(result)
+}
+
 // The thermal class's read of a temperature; `context` is its number.
 fn temperature_read(context voidptr) ?i64 {
 	mut class := smc_class
@@ -834,6 +930,7 @@ fn show_status(_ voidptr, mut text lib.Text) {
 	}
 	text.add_byte(`\n`)
 	status_line(mut text, 'simulated', flag(class.simulated))
+	status_line(mut text, 'lid_polling', flag(class.lid_poll))
 	status_line(mut text, 'classes', flag(class.enabled))
 	status_line(mut text, 'battery', flag(class.battery != unsafe { nil }))
 	status_line(mut text, 'charger', flag(class.charger != unsafe { nil }))

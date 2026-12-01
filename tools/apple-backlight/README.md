@@ -1,34 +1,44 @@
 # Apple DCP internal-panel backlight
 
-Vinix has a real, opt-in backlight transport for base M1/t8103 machines. It
+Vinix has a hardware backlight transport for base M1/t8103 machines. It
 boots DCP through RTKit, completes the versioned IOMFB shared-memory handshake,
 preserves m1n1's inherited framebuffer and locked display-DART mappings, and
 submits brightness-only swaps. Once firmware publishes the internal backlight
 service and `Brightness_Scale`, the driver creates `/dev/apple-panel-bl` for the
 desktop Display settings page.
 
-The driver remains disabled by default because DCP takeover is hardware-facing
-and has not been exercised from this checkout on a physical machine. Enable it
-with `vinix.apple_dcp=1`, or deploy a desktop image with:
+The M1 EFI desktop deployment enables the driver for the built-in panel:
 
 ```sh
 ./scripts/deploy-m1-efi.sh --desktop-initramfs --apple-dcp /path/to/mounted/esp
 ```
 
-The current transport intentionally supports only t8103 internal panels and
-the 12.3 and 13.3/13.5-compatible IOMFB layouts advertised by the m1n1 device
-tree. It does not modeset, replace the boot framebuffer, probe external
-displays, or provide a software-dimming fallback.
+The deployment writes `vinix.apple_dcp=1` and keeps the firmware display mode.
+If the panel goes blank during boot, select **Vinix without Apple DCP** in
+Limine, or redeploy with `--no-apple-dcp`. The default `desktop-gpu` and
+`desktop-brightness` profiles start DCP on the firmware's primary output.
+Use these profiles when booting on the built-in panel. The `desktop` profile
+enables automatic output selection. The `desktop-basic`, `desktop-sound`
+and `studio` profiles skip the DCP probe. Shell deployments can request it
+with `--apple-dcp`.
+
+To try the built-in panel path for one boot on an existing automatic install,
+edit the **Vinix** entry in Limine and remove `vinix.display=auto`. Keep
+`vinix.apple_dcp=1` on the command line.
+
+The transport supports t8103 internal panels and the 12.3 and
+13.3/13.5-compatible IOMFB layouts advertised by the m1n1 device tree. The
+M1 Air can also use the transport for optional native panel modesetting.
 
 ## What is implemented
 
-`kernel/modules/gpu/dcp/backlight/core/core.v` is native V with no heap allocation,
+`kernel/gpu/dcp/backlight/core/core.v` is native V with no heap allocation,
 MMIO, firmware messaging, or floating point. It provides:
 
 - Asahi's packed calibration-table interpolation for 2–509 nits, further bounded
-  by the actual panel maximum supplied by the backend. No hardcoded M1 maximum
-  is treated as discovered hardware information. Zero is not an off command;
-  panel blanking belongs to the display power-management path.
+  by the panel maximum and any lower firmware write limit. For the J313 M1 Air
+  panel, Linux-Aurora found that firmware rejects requests above 394 nits.
+  This limit leaves inherited brightness and firmware readback intact.
 - Little-endian, unaligned-safe updates of **only** `bl_unk`, `bl_value` and
   `bl_power` in the verified 12.3 and 13.3 wire-layout families. Unknown layouts
   and short buffers fail without modifying the buffer. The host tests derive
@@ -41,23 +51,31 @@ MMIO, firmware messaging, or floating point. It provides:
   never invents an actual measurement. Property 15 is divided by the nonzero
   `Brightness_Scale` supplied by the transport.
 
-`kernel/modules/gpu/dcp/backlight/backlight.v` adapts the core to Vinix's resource
+`kernel/gpu/dcp/backlight/backlight.v` adapts the core to Vinix's resource
 and devtmpfs interfaces. The real t8103 transport registers it only after a
-successful firmware handshake. It creates a mode-0600 character device, invokes
-the scheduling hook outside its state lock, supports offset-aware text reads,
-and refuses writes while offline. The resource and callback context have boot
-lifetime. Registration is boot-time, single-threaded, for one internal panel;
-it is not hotplug support.
+successful firmware handshake. It creates a character device gated to the active
+seat, invokes the scheduling hook outside its state lock, supports offset-aware
+text reads, and refuses writes while offline. The resource and callback context
+have boot lifetime. The driver registers one internal panel at boot.
 
 The core is platform-independent and tested directly with V. State is stored
 inline in the resource; there is no opaque C allocation or custom C ABI.
 
-`kernel/modules/gpu/dcp/backlight_transport.v` provides the hardware backend. It
-discovers both DCP and PIODMA DARTs from DT relationships, adopts locked m1n1
+`kernel/gpu/dcp/backlight_transport.v` provides the hardware backend. It
+discovers both DCP and PIODMA DARTs from DT relationships. It accepts the DMA
+window in a five-argument `iommus` specifier or the older provider property
+`apple,dma-range` for a one-argument DCP specifier. It adopts locked m1n1
 page tables, installs reserved firmware mappings, services RTKit buffers and
 IOMFB callbacks, validates firmware-requested MMIO mappings, and runs a polling
 worker so a brightness write does not depend on compositor activity. Any
 protocol error poisons the session and takes the character device offline.
+
+The transport allows a bounded wait after power-on for the backlight match and
+scale callbacks. It also requeues the last user request when firmware requests
+brightness restoration (IOMFB D593). Linux-Aurora's J313 cold-power-on workaround
+clears scanout before powering the panel off and relies on DRM modesetting to
+bring it back. That recovery requires display ownership beyond Vinix's current
+inherited-framebuffer path.
 
 ## Hardware status and scope
 
@@ -67,12 +85,25 @@ readback, idle updates, failure handling, and resume. On a successful boot the
 kernel prints:
 
 ```text
-dcp-backlight: /dev/apple-panel-bl online (max ... nits, scale ...)
+dcp-backlight: /dev/apple-panel-bl online (write limit ... nits, scale ...)
 ```
 
 If that line is absent, retain the preceding `dcp-backlight:`, `dart:`, and
 `rtkit[dcp-backlight]:` messages; they identify whether DT discovery, DART
 handoff, RTKit boot, or the IOMFB callback handshake failed.
+
+For a physical check, boot the M1 Air on its internal panel. Read
+`/dev/apple-panel-bl`, write two separated levels within its reported range
+from a privileged shell, and watch the panel and `actual_nits` settle after
+each write. The visible backlight must change. Aurora has seen J313 firmware
+accept levels and report readback while its backlight remains at the inherited
+level. [Aurora J313 power-on sequence](https://github.com/omacom/linux-aurora/blob/bed544bdf93a496ebf70ba180923bab12b6e01cf/drivers/gpu/drm/apple/dcp.c)
+
+In the desktop, press each of the built-in brightness keys and hold one for
+repeat. The requested level should step by five percentage points until it
+reaches the slider limit. Check this with Terminal focused as well as on the
+empty desktop. Hold Fn for ordinary F1/F2 input. Release alone should leave
+brightness unchanged.
 
 There is no PWM/GPIO fallback and no software dimming masquerading as hardware
 brightness. External-display handoff explicitly keeps this internal-panel DCP
@@ -85,7 +116,7 @@ matching the backlight service, and obtaining the panel maximum and
 `Brightness_Scale`, the transport calls:
 
 ```v
-register_panel(layout, maximum, scale, initial_raw, initial_known,
+register_panel(layout, maximum, write_limit, scale, initial_raw, initial_known,
     context, notify) ?&Backlight
 ```
 
@@ -124,7 +155,7 @@ boot/validated attachment rather than silently reusing an old layout.
 
 ## Userspace interface
 
-With the opt-in driver online, the device ABI is:
+With the driver online, the device ABI is:
 
 ```sh
 cat /dev/apple-panel-bl
@@ -152,6 +183,45 @@ whitespace, NUL bytes, multiple values, off commands and values above the
 advertised maximum are rejected. Separate writes are separate requests.
 Reads snapshot current state per read operation, not per open file descriptor.
 
+## Native M1 Air panel modesetting
+
+Boot with the internal panel selected. Add `vinix.apple_dcp_modeset=1` to the
+Limine kernel command line alongside `vinix.apple_dcp=1`. The M1 installer
+already preserves the native boot resolution when Apple DCP is enabled. The
+native path needs the J313's 2560×1600 boot framebuffer and the matching
+display-DART reservation from m1n1.
+
+Read the firmware's timing IDs and their refresh rates in millihertz.
+
+```sh
+cat /sys/class/graphics/apple-panel/modes
+cat /sys/class/graphics/apple-panel/mode
+```
+
+As root, write one listed ID to queue a timing change. Read `mode` again
+after it leaves `queued` or `running`. The driver reports `active` only after
+firmware confirms the scanout swap. The initial inherited timing is reported
+as `unknown`. A `faulted` status means firmware left the timing or scanout
+unconfirmed and further mode changes require a reboot.
+
+```sh
+printf '%s\n' "$timing_id" > /sys/class/graphics/apple-panel/select_timing
+cat /sys/class/graphics/apple-panel/mode
+```
+
+The driver sets the timing over IOMFB and scales `/dev/fb0` to the selected
+output dimensions as the console and desktop draw into it. The mode list
+contains progressive SDR RGB timings the driver can use with that buffer.
+Boot without `vinix.apple_dcp_modeset=1` to use the inherited timing and keep
+brightness controls. [Aurora timing parser](https://github.com/omacom/linux-aurora/blob/bed544bdf93a496ebf70ba180923bab12b6e01cf/drivers/gpu/drm/apple/parser.c),
+[Asahi IOMFB modesetting and swaps](https://github.com/AsahiLinux/linux/blob/asahi/drivers/gpu/drm/apple/iomfb_template.c),
+[m1n1 reserved display mappings](https://github.com/AsahiLinux/m1n1/blob/main/src/kboot.c).
+
+Use the external display handoff profile for Studio Display. Base M1 routes
+USB-C displays through an external DCP with its own link training.
+[External display handoff](../../docs/apple-studio-display.md),
+[Asahi display routing](https://asahilinux.org/docs/hw/soc/display-controllers/).
+
 ## Run the tests
 
 From the repository root, without kernel dependencies:
@@ -159,18 +229,20 @@ From the repository root, without kernel dependencies:
 ```sh
 V=/path/to/v sh tools/apple-backlight/test.sh
 V=/path/to/v sh desktop/tools/test-settings.sh
+v -gc none -path "@vlib|@vmodules|$PWD/kernel" -stats tests/apple-dcp-modeset/codec_test.v
 ```
 
 `VFLAGS` can choose the compiler, C backend or sanitizers for generated code.
 V is required; missing tools are errors rather than skipped validation.
 `tools/apple-backlight/core_test.v` is staged beside the real core and run by V.
 
-Eight groups cover all 508 supported nit values, golden calibration transitions,
+The tests cover all 508 supported nit values, golden calibration transitions,
 all single-byte parser suffixes, packed V reference structs and every short-buffer
 length, unchanged non-backlight bytes, atomic initialization, pending requests,
 coalescing, failed transactions, stale/duplicate completions, recovery, unknown
-readback, capacity bounds and token/generation overflow. The desktop tests also
-round-trip commands and snapshots through this actual V core.
+readback, capacity bounds and token/generation overflow. They also cover the
+separate J313 write limit and firmware-initiated brightness restore. The
+desktop tests round-trip commands and snapshots through this actual V core.
 
 Both the Vinix-pinned V 0.4.10 and the V 0.5.2 bootstrap run the core/client
 tests. The current ui2 checkout needs the newer compiler for UI/full desktop
@@ -200,6 +272,10 @@ Primary sources inspected on 2026-09-06:
   t8103 PTE encoding, locked-DART handoff and reserved display mappings.
 - Vinix `kernel/modules/dev/pointerdev/pointerdev.v`, blob
   `67c3eab401ff4c071543101e4ff90efd7b847030`: resource method signatures.
+
+Omarchy's pinned Linux-Aurora kernel documents the J313 write limit and D593
+restore. [DCP driver](https://github.com/omacom/linux-aurora/blob/bed544bdf93a496ebf70ba180923bab12b6e01cf/drivers/gpu/drm/apple/dcp.c),
+[IOMFB handlers](https://github.com/omacom/linux-aurora/blob/bed544bdf93a496ebf70ba180923bab12b6e01cf/drivers/gpu/drm/apple/iomfb_template.c).
 
 Upstream source locations:
 

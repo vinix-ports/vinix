@@ -970,6 +970,9 @@ settings.category.date_time
 settings.category.display
 Дисплей
 -----
+settings.category.graphics
+Графика
+-----
 settings.category.keyboard
 Клавиатура
 -----
@@ -1055,7 +1058,7 @@ settings.display.built_in
 Встроенный дисплей
 -----
 settings.display.dcp_required
-Ещё требуется интеграция с бэкендом DCP.
+Встроенный экран M1: включите Apple DCP при загрузке.
 -----
 settings.display.enlarge
 Увеличьте окно, чтобы увидеть настройки.
@@ -1073,7 +1076,7 @@ settings.display.error.permission
 Доступ запрещён. Для управления яркостью нужны права на запись.
 -----
 settings.display.error.unavailable
-Драйвер яркости недоступен.
+Регулировка яркости недоступна.
 -----
 settings.display.pending
 Запрос яркости ожидает обработки драйвером дисплея.
@@ -1110,6 +1113,60 @@ settings.display.unavailable
 -----
 settings.display.unknown
 Неизвестно
+-----
+settings.graphics.heading
+Чем рисуется рабочий стол
+-----
+settings.graphics.note
+Одним из этих способов рисуются рабочий стол, окна и текст.
+-----
+settings.graphics.automatic
+Автоматически
+-----
+settings.graphics.automatic_note
+Видеокарта, если работает, иначе процессор
+-----
+settings.graphics.gfx
+Vinix gfx
+-----
+settings.graphics.gfx_note
+Графический API Vinix на видеокарте, без Mesa
+-----
+settings.graphics.mesa
+Mesa (OpenGL ES)
+-----
+settings.graphics.mesa_note
+Драйвер Mesa, больше памяти
+-----
+settings.graphics.software
+Программно
+-----
+settings.graphics.software_note
+Всё рисует процессор
+-----
+settings.graphics.restart_desktop
+Перезапустите рабочий стол, чтобы выбрать.
+-----
+settings.graphics.unknown
+Рабочий стол не сообщил, чем он рисует.
+-----
+settings.graphics.now
+Сейчас рисует
+-----
+settings.graphics.device
+Устройство
+-----
+settings.graphics.cpu
+Процессор
+-----
+settings.graphics.mesa_restart
+Mesa начнёт рисовать после перезапуска рабочего стола. Окна закроются.
+-----
+settings.graphics.restart
+Перезапустить
+-----
+settings.graphics.problem
+Выбранный способ не используется:
 -----
 settings.keyboard.layout.french
 Французская
@@ -1226,7 +1283,7 @@ settings.wifi.enlarge
 Увеличьте окно, чтобы увидеть настройки.
 -----
 settings.wifi.error.disabled
-Включите Wi-Fi перед поиском сетей.
+Сначала включите Wi-Fi.
 -----
 settings.wifi.error.invalid
 Недопустимый ответ драйвера Wi-Fi.
@@ -1245,6 +1302,33 @@ settings.wifi.error.unavailable
 -----
 settings.wifi.hidden_network
 <Скрытая сеть>
+-----
+settings.wifi.join.button
+Подключить
+-----
+settings.wifi.join.cancel
+Отмена
+-----
+settings.wifi.join.password
+Пароль Wi-Fi
+-----
+settings.wifi.join.password_hint
+Используйте от 8 до 63 печатных символов ASCII.
+-----
+settings.wifi.join.unavailable
+Подключение по Wi-Fi недоступно.
+-----
+settings.wifi.join.gone
+Эта сеть недоступна. Повторите поиск.
+-----
+settings.wifi.join.failed
+Не удалось подключиться к этой сети.
+-----
+settings.wifi.join.unsupported
+Этому адаптеру нужна защищённая сеть.
+-----
+settings.wifi.join.unsupported_short
+Не поддерж.
 -----
 settings.wifi.list.driver_error
 Wi-Fi остановлен из-за ошибки драйвера; перезагрузите систему.
@@ -1301,7 +1385,7 @@ settings.wifi.signal
 {0} дБм
 -----
 settings.wifi.state.authenticated
-Соединение Wi-Fi аутентифицировано.
+Wi-Fi подключён.
 -----
 settings.wifi.state.connecting
 Подключение к сети Wi-Fi...
@@ -1907,6 +1991,12 @@ android.exited
 activity.column.cpu_time
 Время ЦП (с)
 -----
+activity.column.gpu
+% ГП
+-----
+activity.column.gpu_time
+Время ГП
+-----
 activity.column.ppid
 PID родителя
 -----
@@ -2164,6 +2254,12 @@ activity.search
 -----
 activity.sort_by.cpu_time
 Сортировать по времени ЦП
+-----
+activity.sort_by.gpu
+Сортировать по загрузке ГП
+-----
+activity.sort_by.gpu_time
+Сортировать по времени ГП
 -----
 activity.sort_by.ppid
 Сортировать по PID родителя

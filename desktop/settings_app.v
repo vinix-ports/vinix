@@ -43,16 +43,18 @@ enum SettingsCategory {
 	gestures
 	taskbar
 	pointer
+	graphics
 }
 
 // Category IDs remain stable when the sidebar order changes: running desktops
 // also send these selectors to a newer Settings process.
 const settings_categories = [SettingsCategory.appearance, .date_time, .language, .theme, .wallpaper,
 	.wifi, .display, .battery, .power, .keyboard, .about, .sound, .bluetooth, .printers,
-	.users, .network, .privacy, .storage, .updates, .accessibility, .clock, .session, .shortcuts, .gestures, .taskbar, .pointer]
+	.users, .network, .privacy, .storage, .updates, .accessibility, .clock, .session, .shortcuts, .gestures, .taskbar, .pointer,
+	.graphics]
 
 const settings_sidebar_categories = [SettingsCategory.appearance, .taskbar, .date_time, .language,
-	.theme, .wallpaper, .wifi, .display, .battery, .power, .keyboard, .pointer, .about, .sound,
+	.theme, .wallpaper, .wifi, .display, .graphics, .battery, .power, .keyboard, .pointer, .about, .sound,
 	.bluetooth, .printers, .users, .network, .privacy, .storage, .updates, .accessibility, .clock, .session,
 	.shortcuts, .gestures]
 
@@ -70,6 +72,7 @@ fn (c SettingsCategory) title() string {
 		.power { tr('settings.category.power') }
 		.keyboard { tr('settings.category.keyboard') }
 		.pointer { tr('settings.category.pointer') }
+		.graphics { tr('settings.category.graphics') }
 		.about { tr('settings.category.about') }
 		.sound { 'Sound' }
 		.bluetooth { 'Bluetooth' }
@@ -147,9 +150,19 @@ mut:
 	wifi_read          fn (mut WifiState) WifiResult = read_wifi
 	wifi_radio         fn (bool) WifiResult = set_wifi_radio
 	wifi_scan          fn () WifiResult = scan_wifi
+	wifi_join          fn (&WifiNetwork, []u8) WifiResult = join_wifi
 	wifi_names         [32]string
 	wifi_details       [32]string
+	wifi_join_actions  [32]string
 	wifi_offset        int
+	wifi_target        WifiNetwork
+	wifi_target_name   string
+	wifi_password      [wifi_password_max]u8
+	wifi_password_len  int
+	wifi_select_all    bool
+	wifi_job           &WifiJoinJob = unsafe { nil }
+	wifi_join_thread   thread
+	wifi_join_pending  bool
 	// Power shows what the kernel's power files say beside the desktop's own
 	// timeouts. `power_result` is how the last write to the kernel went.
 	power              PowerControls
@@ -168,6 +181,11 @@ mut:
 	pointer_speed  int
 	pointer_read   fn () ?int = read_pointer_speed
 	pointer_set    fn (int) bool = set_pointer_speed
+	// What the desktop draws with, as it last said.
+	graphics              RendererStatus
+	graphics_initialized  bool
+	graphics_last_poll_ms u64
+	graphics_read         fn () RendererStatus = read_renderer_status
 	// Owned, cached labels. Replaced only when a readback changes, never per
 	// frame: the framebuffer renderer frees child arrays, not strings.
 	level_text     string
@@ -240,11 +258,7 @@ fn (mut a SettingsApp) build(size ui2.Rect) !ui2.Element {
 		}
 	}
 	if !a.searching() && a.category == .wifi {
-		now := desktop_monotonic_ms()
-		if !a.wifi_initialized || (now != ~u64(0) && (now < a.wifi_last_poll_ms
-			|| now - a.wifi_last_poll_ms >= 1000)) {
-			a.refresh_wifi()
-		}
+		a.poll_wifi(desktop_monotonic_ms())
 	}
 	// Power rereads the kernel's files on the same cadence, so a lid action
 	// or profile changed from a shell shows here too.
@@ -253,6 +267,14 @@ fn (mut a SettingsApp) build(size ui2.Rect) !ui2.Element {
 		if !a.power_initialized || (now != ~u64(0) && (now < a.power_last_poll_ms
 			|| now - a.power_last_poll_ms >= 1000)) {
 			a.refresh_power()
+		}
+	}
+	// Graphics follows what the desktop does with a choice.
+	if !a.searching() && a.category == .graphics {
+		now := desktop_monotonic_ms()
+		if !a.graphics_initialized || (now != ~u64(0) && (now < a.graphics_last_poll_ms
+			|| now - a.graphics_last_poll_ms >= 500)) {
+			a.refresh_graphics()
 		}
 	}
 	if !a.searching() && a.category == .about && !a.about.initialized { a.about.refresh() }
@@ -301,6 +323,7 @@ fn (a &SettingsApp) pane(width int, height int) []ui2.Element {
 		.wallpaper { a.wallpaper_pane(width) }
 		.keyboard { a.keyboard_pane(width) }
 		.pointer { a.pointer_pane(width) }
+		.graphics { a.graphics_pane(width) }
 		else { []ui2.Element{} }
 	}
 }
@@ -702,6 +725,9 @@ fn (mut a SettingsApp) handle(event_id string) ! {
 		return
 	}
 	if a.handle_pointer(event_id) {
+		return
+	}
+	if a.handle_graphics(event_id) {
 		return
 	}
 	if event_id.starts_with(settings_action_side) {

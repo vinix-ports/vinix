@@ -49,6 +49,19 @@ qemu-system-x86_64 -m 2048 -cdrom vinix-amd64.iso
 Click inside the QEMU window to capture the mouse. No USB tablet or custom
 machine options are required. Without a disk, changes are lost on restart.
 
+### Run FuseCode
+
+Open **FuseCode** from the desktop or Start menu. The app uses your installed
+Claude Code and Codex CLIs inside Vinix. Use the app's Settings to set either
+executable path if the CLI is installed outside your search path.
+
+The arm64 and amd64 desktop image builders include FuseCode when they find
+the Git checkout beside Vinix or at `~/code/fusecode`. Set
+`VINIX_FUSECODE_SOURCE` to build from a different checkout. The builders
+package the committed source and record its revision in the image.
+M1 desktop deployments check the native launcher and payload in the boot
+image and print the included FuseCode revision.
+
 ### Install Vinix on a disk
 
 1. Boot the ISO or USB installer with one writable disk of at least
@@ -449,22 +462,15 @@ Both userland builders merge `build-aarch64-java/staging` when present. Set
 the HotSpot runtime, threads, files, cryptography and loopback sockets.
 `JAVA_HOME` is `/usr/lib/jvm/java-25-openjdk`.
 
-### Codex CLI on aarch64
+### Codex CLI
 
-The aarch64 image can include the official ARM64/musl Codex CLI together with
-Alpine's musl builds of its `rg` and `zsh` helpers. Stage it before assembling
-the userland:
+Vinix includes Codex CLI 0.172.0 by default on arm64 and amd64. Image builds
+verify OpenAI's musl release package and use Alpine's `ripgrep`, `zsh`, and
+CA certificates. Run `codex` in Terminal or select Codex in FuseCode.
 
-```sh
-./scripts/build-codex-aarch64.sh
-./scripts/build-userland-aarch64.sh
-```
-
-Both userland builders merge `build-aarch64-codex/staging` when present. Set
-`VINIX_CODEX_STAGING=/path/to/staging` to use another tree. When Python is also
-installed, the VM boot suite runs `/root/codex-smoke.py`, which drives
-`codex exec` against a local Responses API server without requiring credentials
-or Internet access.
+For arm64 layer development, `scripts/build-codex-aarch64.sh` stages Codex
+with a native `/root/codex-smoke` test. Set `VINIX_CODEX_STAGING` to the layer's
+staging directory when assembling an arm64 image to use that layer.
 
 Vinix does not yet implement Linux namespaces, so interactive and non-interactive
 Codex sessions must currently opt out of the upstream sandbox:
@@ -672,6 +678,27 @@ the variable explicitly selects a long-lived store.
 Boot methods that do not use the QEMU runner retain package changes only in the
 running root filesystem. Direct Alpine package names also work, for example
 `pkg install nano`.
+
+### Incoming SSH connections
+
+The network-tools layer includes the OpenSSH server on arm64 and amd64.
+To allow root login, copy your client public key into Vinix as
+`/tmp/client.pub`. Run these commands as root to authorize the key and start
+the server.
+
+```sh
+mkdir -p /root/.ssh
+chmod 700 /root/.ssh
+cat /tmp/client.pub >> /root/.ssh/authorized_keys
+chmod 600 /root/.ssh/authorized_keys
+ssh-keygen -A
+/usr/sbin/sshd -D -e
+```
+
+Connect from the client with `ssh root@VINIX_IP`. Stop the server with Ctrl+C
+in its terminal. `scp` and `sftp` use the same server. On a RAM-root boot,
+`/etc/ssh` is temporary, so keep the generated host keys on persistent storage
+if the machine should present the same identity after reboot.
 
 ### Persistent files in aarch64 QEMU
 
@@ -1102,12 +1129,11 @@ VINIX_ASAHI_STAGING="$PWD/build-aarch64-asahi/staging" \
 This produces `build-support/init-aarch64/initramfs.tar`; copy that file and
 `kernel/bin/vinix` back to the macOS checkout before deploying.
 
-To put the accelerated native desktop and Firefox in the M1 image, rebuild the
-desktop after copying the Asahi staging tree, then select both the GPU and that
-image at deployment:
+To build the accelerated desktop for the standard M1 EFI partition, use the
+compact image after copying the Asahi staging tree:
 
 ```sh
-./scripts/build-desktop-aarch64.sh --compact-initramfs
+./scripts/build-desktop-aarch64.sh --compact-initramfs --without-vendetta --with-asahi-gpu
 ./scripts/deploy-m1-efi.sh --apple-gpu --desktop-initramfs /Volumes/EFI
 ```
 
@@ -1116,6 +1142,11 @@ deterministic `.tar.gz` used on Apple hardware. Limine expands the latter
 before handing the module to Vinix. This is required because the Asahi EFI
 System Partition is only 500 MiB; free space reported for the macOS APFS data
 volume is unrelated to ESP capacity.
+
+The M1 desktop image includes Codex CLI. The M1 build omits the optional
+Vendetta player to leave room for Codex, the kernel, and the bootloader on the
+EFI partition. Deployment checks the compressed archive for the launcher and
+runtime before copying it to the partition.
 
 The installed M1 deployment helper enables the GPU in its default desktop mode,
 alongside Wi-Fi, so the normal hardware test is simply:
@@ -1177,7 +1208,7 @@ post-boot connection performs one ANS-ordered warm reboot so firmware can
 establish the external scanout.
 
 ```sh
-./scripts/build-desktop-aarch64.sh
+./scripts/build-desktop-aarch64.sh --compact-initramfs --without-vendetta
 make -C kernel ARCH=aarch64 CC=clang
 ./scripts/deploy-m1-efi.sh --apple-studio-display --desktop-initramfs /Volumes/EFI
 ```

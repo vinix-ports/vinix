@@ -696,6 +696,25 @@ pub const scenarios = [
 		ending:   .poweroff
 	},
 	Scenario{
+		name:     'apple-smc-lid-power'
+		about:    'a simulated Apple lid and PMU: repeated suspend, masked lid wake, and power off'
+		arches:   ['aarch64']
+		define:   'applesmc_selftest'
+		cmdline:  'vinix.apple_smc_sim=poweroff'
+		required: ['HWTEST START apple-smc-lid-power', 'HWTEST PASS apple-smc-lid-power',
+			'apple-smc: simulated power-off sequence verified']
+		ending:   .poweroff
+	},
+	Scenario{
+		name:     'apple-smc-lid-off'
+		about:    'the simulated M1 Air lid with polling disabled at boot'
+		arches:   ['aarch64']
+		define:   'applesmc_selftest'
+		cmdline:  'vinix.apple_smc_sim=poweroff vinix.apple_lid=0'
+		required: ['HWTEST START apple-smc-lid-off', 'HWTEST PASS apple-smc-lid-off']
+		ending:   .poweroff
+	},
+	Scenario{
 		name:         'restart'
 		about:        'reboot(2) resets the machine, devices stopped first'
 		arches:       ['aarch64', 'x86_64']

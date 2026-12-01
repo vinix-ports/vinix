@@ -970,6 +970,9 @@ settings.category.date_time
 settings.category.display
 显示
 -----
+settings.category.graphics
+图形
+-----
 settings.category.keyboard
 键盘
 -----
@@ -1055,7 +1058,7 @@ settings.display.built_in
 内置显示屏
 -----
 settings.display.dcp_required
-仍需集成 DCP 后端。
+M1 内置屏幕：请在启动时启用 Apple DCP。
 -----
 settings.display.enlarge
 放大设置窗口以显示控件。
@@ -1073,7 +1076,7 @@ settings.display.error.permission
 权限不足。调节亮度需要写入权限。
 -----
 settings.display.error.unavailable
-亮度驱动不可用。
+无法调节亮度。
 -----
 settings.display.pending
 亮度请求正在等待显示驱动处理。
@@ -1110,6 +1113,60 @@ settings.display.unavailable
 -----
 settings.display.unknown
 未知
+-----
+settings.graphics.heading
+桌面的显示方式
+-----
+settings.graphics.note
+桌面、窗口和文字由以下方式之一显示。
+-----
+settings.graphics.automatic
+自动
+-----
+settings.graphics.automatic_note
+优先使用 GPU，不可用时使用 CPU
+-----
+settings.graphics.gfx
+Vinix gfx
+-----
+settings.graphics.gfx_note
+Vinix 的图形 API，不使用 Mesa
+-----
+settings.graphics.mesa
+Mesa (OpenGL ES)
+-----
+settings.graphics.mesa_note
+Mesa 的 GPU 程序，使用更多内存
+-----
+settings.graphics.software
+软件
+-----
+settings.graphics.software_note
+全部由 CPU 显示
+-----
+settings.graphics.restart_desktop
+重新启动桌面后可选择。
+-----
+settings.graphics.unknown
+无法获取桌面的显示方式。
+-----
+settings.graphics.now
+当前方式
+-----
+settings.graphics.device
+设备
+-----
+settings.graphics.cpu
+CPU
+-----
+settings.graphics.mesa_restart
+重新启动桌面后使用 Mesa。打开的窗口将关闭。
+-----
+settings.graphics.restart
+重新启动桌面
+-----
+settings.graphics.problem
+所选方式未使用：
 -----
 settings.keyboard.layout.french
 法语
@@ -1226,7 +1283,7 @@ settings.wifi.enlarge
 放大设置窗口以显示控件。
 -----
 settings.wifi.error.disabled
-请先开启 Wi-Fi，再扫描网络。
+请先开启 Wi-Fi。
 -----
 settings.wifi.error.invalid
 Wi-Fi 驱动响应无效。
@@ -1245,6 +1302,33 @@ Wi-Fi 设备不可用。请使用 vinix.apple_wifi=1 启动。
 -----
 settings.wifi.hidden_network
 <隐藏网络>
+-----
+settings.wifi.join.button
+连接
+-----
+settings.wifi.join.cancel
+取消
+-----
+settings.wifi.join.password
+Wi-Fi 密码
+-----
+settings.wifi.join.password_hint
+请使用 8 至 63 个可打印 ASCII 字符。
+-----
+settings.wifi.join.unavailable
+Wi-Fi 当前无法连接。
+-----
+settings.wifi.join.gone
+此网络已不可用，请重新扫描。
+-----
+settings.wifi.join.failed
+无法连接到此网络。
+-----
+settings.wifi.join.unsupported
+此适配器需要加密网络。
+-----
+settings.wifi.join.unsupported_short
+不支持
 -----
 settings.wifi.list.driver_error
 Wi-Fi 因驱动错误而停止；请重启后重试。
@@ -1301,7 +1385,7 @@ settings.wifi.signal
 {0} dBm
 -----
 settings.wifi.state.authenticated
-Wi-Fi 连接已通过身份验证。
+已连接到 Wi-Fi。
 -----
 settings.wifi.state.connecting
 正在连接 Wi-Fi 网络…
@@ -1906,6 +1990,12 @@ Android APK 已退出。
 activity.column.cpu_time
 CPU 时间（秒）
 -----
+activity.column.gpu
+% GPU
+-----
+activity.column.gpu_time
+GPU 时间
+-----
 activity.column.ppid
 父进程 PID
 -----
@@ -2163,6 +2253,12 @@ activity.search
 -----
 activity.sort_by.cpu_time
 按 CPU 时间排序
+-----
+activity.sort_by.gpu
+按 GPU 使用率排序
+-----
+activity.sort_by.gpu_time
+按 GPU 时间排序
 -----
 activity.sort_by.ppid
 按父进程 PID 排序

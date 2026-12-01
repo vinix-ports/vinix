@@ -26,7 +26,9 @@ between:
 The kernel recognises the converted tree (`devicetree.is_apple_adt()`),
 resolves addresses as XNU does -- translation stops at the first bus
 without `ranges` -- and drives the interrupt controller from the ADT's
-`aic,3` node.
+`aic,3` node. Which device addresses take posted writes (Device-nGnRE) it
+takes from `/defaults`, `pmap-io-ranges`: PCIe memory and, on the M5 though
+not on the M1, PCIe configuration space. Everything else is Device-nGnRnE.
 
 ## Build
 
@@ -35,10 +37,10 @@ make -C kernel CC=clang ARCH=aarch64 LIMINE_MP=1 V=~/code/v/v -j8
 apple-boot/build-image              # -> apple-boot/build/vinix-apple.bin
 ```
 
-`build-image` takes `--kernel`, `--initramfs` (a ustar archive) and
-`--cmdline`. Without `--initramfs` the image carries the native V `reportcore` as
+`build-image` takes `--kernel`, `--initramfs` (a ustar archive), `--cmdline`
+and, for an image without `--initramfs`, `--n1-firmware`. Without `--initramfs` the image carries the native V `reportcore` as
 PID 1, which prints what the kernel found and stays up: the first boots on a
-new Mac have no keyboard to type at. It warns when the kernel binary is
+new Mac may have no keyboard to type at. It warns when the kernel binary is
 older than its sources.
 
 ## Test
@@ -58,13 +60,13 @@ make -C apple-boot test
   behind a translating bus, a firmware segment and an AICv3 described with
   this M5 Max's properties. It passes when PID 1 prints its line, the
   watchdog registers were cleared, the segment is untouched and the kernel
-  masked every AIC IRQ. `--screenshot out.png` saves the screen,
+  masked every AIC IRQ. Its timer arrives as an FIQ, as on the Macs.
+  `--screenshot out.png` saves the screen,
   `--kernel` picks the kernel, `--no-aic` takes QEMU's GIC path instead.
   `--real-adt` hands over this Mac's own tree (about 2,000 nodes, 726 KB on
-  an M5 Max) with only the watchdog and AIC hidden, so the loader and the
-  kernel attempt the complete tree. The current real-ADT guest failure also
-  occurs with the unchanged C baseline; its evidence is recorded in
-  [the migration record](../docs/kernel-v-migration.md).
+  an M5 Max). The watchdog and the coprocessors, which QEMU has not, are
+  hidden, and the AIC is given the address of the fake one, so the loader and
+  the kernel go through the complete tree on the path an M5 takes.
 
 `apple-boot/tests/run-v-core` checks the public structure ABI,
 the converter and boot-runtime goldens with address and undefined-behavior
@@ -147,7 +149,94 @@ A failure is a red band: the last stage, a code, and a value.
 
 The kernel boots on one CPU (no Limine MP response, so the other cores stay
 where iBoot left them), with the AICv3 up and the timer on FIQ, iBoot's
-framebuffer as the console, and the initramfs as its root. There is no
-keyboard or trackpad driver for the M5's MTP yet, no NVMe root, and the
-GPU and display coprocessor are left alone (`vinix.apple_gpu` and
-`vinix.apple_dcp` stay off).
+framebuffer as the console, and the initramfs as its root. The SMC is asked
+for the battery, the temperatures and the fans
+([battery](../docs/m1-battery.md)); `vinix.apple_battery=0` leaves it alone.
+`vinix.apple_ans=1` starts the SSD, read-only unless one Linux partition of it
+is named ([SSD](../docs/apple-ans.md), and below).
+
+A restart and switching off go through the SMC, after the SSD and the devices
+have been stopped and iBoot has been told in the power chip's scratchpad that
+the system came to its end. If the SMC does not answer, a restart is done by
+the watchdog; a machine that could not be switched off halts and says so, and
+the power button does it. The console has a line from `apple-power:` with what
+iBoot left there, and one for whatever went wrong.
+
+The built-in keyboard of a MacBook Pro with an M5 Pro or Max, which hangs on a
+coprocessor (the MTP), is started at boot and has not been tried on one yet
+([keyboard](../docs/apple-mtp-keyboard.md)); `vinix.apple_keyboard=0` leaves it
+alone. There is no trackpad driver, and the GPU and display coprocessor are left
+alone (`vinix.apple_gpu` and `vinix.apple_dcp` stay off). `vinix.apple_wifi=1`
+starts the Wi-Fi, Apple's N1, from a firmware file that `--n1-firmware` puts into
+the image ([Wi-Fi](../docs/apple-n1.md)).
+
+### Keeping files on the SSD
+
+Without this everything is in RAM and gone after a restart. Vinix needs a
+partition of its own, made from macOS; it never makes, moves or resizes one,
+and writes to no other. Have a backup: this changes the partition map of the
+disk macOS is on.
+
+`diskutil list internal` shows the APFS container and the partition it is in,
+`disk0s2` in what follows. Take what Vinix is to have from its size:
+
+```
+sudo diskutil apfs resizeContainer disk0s2 <new size, e.g. 970g>
+sudo diskutil addPartition disk0s2 %0FC63DAF-8483-4772-8E79-3D69D8477DE4% %noformat% 0
+diskutil list internal              # the new "Linux Filesystem", e.g. disk0s4
+diskutil info disk0s4 | grep "Partition UUID"
+```
+
+Then either the whole system lives there, or only the files of `/root`.
+
+**The whole system**, which takes a partition of 4 GiB at least and an image
+whose initramfs is one that can be installed (`--initramfs` of the desktop;
+not the one `build-image` makes itself). A mark at the beginning of the
+partition lets the first start format it and put the initramfs there. Check
+the name of the partition twice: this erases it.
+
+```
+(printf VINIX-SSD-PROVISION-V1; head -c 4074 /dev/zero) | sudo dd of=/dev/rdisk0s4 bs=4096
+apple-boot/build-image --initramfs <tar> --cmdline "vinix.apple_speakers=0 \
+    vinix.serror=report vinix.disk=apple-ssd vinix.apple_ans=1 \
+    vinix.ans_rw=PARTUUID=<the partition UUID>"
+```
+
+The mark is gone after that, and every later start runs from the partition.
+
+**Only `/root`**, with the initramfs as the root as before:
+
+1. **Make the filesystem** with e2fsprogs (`brew install e2fsprogs`). Check
+   the name of the partition twice: this erases it.
+
+   ```
+   sudo $(brew --prefix e2fsprogs)/sbin/mke2fs -t ext2 -b 4096 -I 256 \
+       -O filetype,sparse_super,large_file,^has_journal,^resize_inode,^dir_index \
+       /dev/disk0s4
+   ```
+
+2. **Name it to the kernel**, and install the image again:
+
+   ```
+   apple-boot/build-image --cmdline "vinix.apple_speakers=0 vinix.serror=report \
+       vinix.apple_ans=1 vinix.persist=PARTUUID=<the partition UUID>"
+   ```
+
+It is mounted at `/root`, and the start stops if it cannot be. After the
+machine was switched off without Vinix being told, the filesystem has to be
+checked before it is mounted again: `sudo $(brew --prefix
+e2fsprogs)/sbin/e2fsck -f /dev/disk0s4` from macOS. What it can hold, and what
+it cannot, is in [apple-ans-rw-root.md](../docs/apple-ans-rw-root.md).
+
+Start once with `vinix.apple_ans=1` alone before that. It writes nothing to
+the SSD and lists what it found, with the UUID of every partition.
+
+None of this has run on an M5. What was run is the whole of it in QEMU with
+this Mac's own tree, against the models of the SSD, the SMC, the power chip and
+the keyboard that the host tests have: what was written before a restart was
+there after it, both ways, and `e2fsck` found nothing to say about the second.
+
+An M4 or M5 does not say where an SError came from: the registers that hold it
+are locked there, and the kernel does not touch them. With
+`vinix.serror=report`, which `build-image` puts on the command line, it reports
+the first SErrors and refused register reads and carries on.

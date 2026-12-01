@@ -1,4 +1,4 @@
-# Apple SMC: battery, charger, temperatures and fans (experimental)
+# Apple SMC battery, sensors and power management
 
 An Apple Silicon machine's battery gauge, charger, temperature sensors and
 fans are behind its System Management Controller, a coprocessor reached
@@ -11,10 +11,9 @@ places:
   `/sys/class/thermal` and `/sys/class/hwmon`
   ([hardware platform](hardware-platform.md)).
 
-**None of this has run on a Mac.** It is tested against a simulated SMC, on
-the build machine and in QEMU, which has no SMC of its own. What that does
-and does not show is under [Validation](#validation); what to look at on the
-real machine first is under [On an M1](#on-an-m1).
+Vinix's telemetry, lid suspend and power-off paths still need physical validation.
+The host and QEMU tests use a simulated SMC. See [Validation](#validation)
+and [On an M1](#on-an-m1).
 
 The driver is on by default on ARM64 and declines a device tree without a
 compatible Apple SMC. `vinix.apple_battery=0` on the kernel command line
@@ -23,7 +22,7 @@ switches the whole driver off and `=1` on again; the last one wins.
 
 | Word | Effect |
 | --- | --- |
-| `legacy` | only the two device nodes, and on the wire only what they need: the request for the shared memory's address and reads of the percentage (`BUIC`, or `BRSC` where there is none) and the three telemetry keys. No power supply, no zone, no key described or written. The driver is still on the device list and still leaves the SMC alone across a sleep |
+| `legacy` | Publishes the two device nodes and skips telemetry class discovery. The separate lid and platform power-off paths remain available. |
 | `nosensors` | no temperatures and no fans: their keys are not asked about |
 | `nolimit` | the charge limit key is neither read nor written, and there is no `charge_control_end_threshold` |
 
@@ -107,9 +106,10 @@ takes exactly those two values; anything else is `EINVAL` and is not sent.
 (Linux's driver takes any number and turns 95 and under into 80.) The file is
 root's to write.
 
-This is the only key the kernel ever writes, and only when a program writes
-that file. The thread that owns the mailbox writes the key, reads it back,
-and the write fails with `EIO` if the SMC refused it or reads otherwise
+This is the only key of the battery the kernel ever writes, and only when a
+program writes that file. (A driver may drive a pin of the SMC its device is
+powered by; the M1's Wi-Fi is the one that does.) The thread that owns the
+mailbox writes the key, reads it back, and the write fails with `EIO` if the SMC refused it or reads otherwise
 afterwards. Nothing is written when the driver starts: Linux clears the
 charge inhibit keys (`CHTE`, `CH0C`, `CH0I`, `CH0K`, `CH0B`) and switches
 the SMC's notifications on (`NTAP`) there, and this does neither.
@@ -160,6 +160,11 @@ translated named SRAM resource, and its zero-argument `mboxes` provider. The
 provider must be an enabled `apple,asc-mailbox-v4` with a valid translated
 MMIO range. No physical register addresses are guessed. The existing Apple
 mailbox implementation provides Device mappings and ordering barriers.
+
+On an M5 (`chip-id` 0x6050 or 0x8142) started by iBoot itself the protocol is the same
+and the addresses are in iBoot's tree: the mailbox 0x8000 into the first register range
+of `/arm-io/smc` (`role` SMC, `iop,ascwrap-v6`), the SRAM the `region-base` and
+`region-size` of the nub below it. This has not been run on an M5 yet.
 
 `core/core.v`, which has no kernel in it, negotiates RTKit 11/12, completes
 IOP/AP power-state and endpoint negotiation, starts endpoint 32, and requests
@@ -224,18 +229,35 @@ work they would have gone on. `vinix.apple_smc=legacy` is the way back.
 
 ### Sleep
 
-The driver is on the device list (`/sys/devices/platform/apple-smc`, driver
-`macsmc`), so a sleep reaches it: from suspend to resume the thread leaves
-the SMC alone, and on resume the first reading is waited for (up to a second
-and a half) before programs run again. What was last published stands while
-the machine is away, so that the kernel's own polling does not take a sleep
-for a sensor that failed. The percentage is believed at once after a sleep,
-however far it moved.
+The `macsmc` driver parks telemetry during suspend and keeps its last
+published readings available. On resume it forces a fresh read of battery
+capacity and power, and waits up to 1.5 seconds for the first poll before
+thawing userspace. On the M1 Air, the DCP backlight driver also queues the
+last requested brightness again when its transport is active.
 
-Nothing of the SMC's can end a sleep: its notifications are not switched on,
-so a battery that runs out while the machine is suspended to idle is not
-noticed until something else wakes it. Coming back from a sleep that cut the
-SMC's power is not handled at all.
+The M1 Air enables lid polling by default when the SMC answers `MSLD`.
+`vinix.apple_lid=0` disables polling. `vinix.apple_lid=1` requests it on
+other machines with a supported SMC.
+`/sys/power/lid/state` shows `open`, `closed`, or `unknown`, and
+`/sys/power/lid/action` accepts `suspend` or `ignore`. With `suspend`, closing
+the lid enters suspend to idle. The SMC worker continues polling the lid
+while telemetry is parked. Opening it wakes the machine when `lid` is
+enabled in `/sys/class/wakeup`. If the lid opens while devices are still
+suspending, or the enabled lid wake source becomes unavailable during idle
+suspend, the kernel abandons the wait and resumes the devices. Battery
+telemetry resumes on wake. If the state stays `unknown`, `lid_polling` in
+`/sys/devices/platform/apple-smc/smc/status` shows whether the lid probe
+succeeded. `/proc/bootlog` records an unreadable or invalid `MSLD` response.
+
+### Power off
+
+On a t8103 system whose device tree describes the SPMI controller and Sera
+PMU, a normal power-off flushes filesystems and shuts down ANS and the other
+devices before the SMC worker sends `MBSE=offw`. The worker records a clean
+boot stage in the PMU, verifies its stay-off bit, then sends `MBSE=off1`.
+When firmware returns without cutting power, the kernel reports the result
+and halts. QEMU still powers off through PSCI. The watchdog still handles
+restart on Apple hardware.
 
 ## Keys
 
@@ -282,36 +304,41 @@ mainline's lacks.
 
 ## Validation
 
-On the build machine, with no kernel:
+Run the protocol and telemetry fixtures on the build machine.
 
 ```sh
 sh tests/apple_smc/run-host.sh
+sh tests/apple_smc/run.sh
 ```
 
-51 tests in three files run the protocol core against a simulated SMC
-([tests/apple_smc](../tests/apple_smc/README.md)): how the bytes of each
-type are read; the key commands, their errors and what ends the channel;
-which keys are found on a laptop with and without a fan and a charge limit;
-what is read on each pass; Linux's status logic case by case; the
-percentage and `BCF0` filters; implausible figures; and the charge limit.
+The [SMC host fixtures](../tests/apple_smc/README.md) cover key encoding,
+RTKit, command deadlines, telemetry filtering, charge limits and cache
+refresh after resume. The independent golden suite checks 27 cases against
+the original mailbox fixture.
 
-In QEMU, in a kernel built with `-d applesmc_selftest`, the same simulated
-SMC stands behind the driver's mailbox callbacks and the whole driver runs:
-the thread, the classes, `/sys` and the device nodes. Four scenarios of
-[the hardware tests](../tests/hardware-platform/README.md) check them:
-`apple-smc-selftest`, `-bare`, `-options` and `-legacy`.
+The [QEMU hardware tests](../tests/hardware-platform/README.md) build with
+`-d applesmc_selftest` to replace the mailbox and SRAM with a simulated SMC.
+`apple-smc-selftest` and its `-bare`, `-options` and `-legacy` variants cover
+the driver, power-supply and thermal classes, and device nodes.
+`apple-smc-lid-power` covers repeated lid wake, wake masking, failed lid
+reads and the `MBSE` shutdown sequence with a simulated Sera PMU.
 
-`tests/apple_smc/run.sh`, the older fixture of the capacity and telemetry
-path, is driven by Python and was not run for this work; the calls it covers
-are unchanged but for one added argument inside the core.
+On 2026-12-01, all five SMC QEMU scenarios passed for `773b60f06`, tested
+on kernel baseline `88df12a78` with the feature patch applied. Standard
+ARM64 and x86-64 builds succeeded. QEMU also passed suspend and power-off
+on both architectures, framebuffer restore on ARM64, and hibernation on
+x86-64. The local evidence archive is
+`~/.local/state/vinix/m1-power-773b60f06.tar.gz` with SHA-256
+`c7ef211609d5f5868e087427dac9792e1ae81cd4fb62cf6e5dfcd06f26efa87e`.
 
-**What this does not show.** The simulated SMC is this repository's reading
-of Linux's driver and of the RTKit start-up the original client was written
-against. That a real SMC answers GET_KEY_INFO and WRITE_KEY as it does, that
-its shared memory can be read and written through a device mapping, that an
-M1 has the keys listed above with the sizes expected, and that eleven more
-exchanges a second do it no harm, is shown by nothing here. No part of this
-driver, old or new, has run on a Mac.
+QEMU passed lid wake with the default settings, the boot opt-out, legacy
+SMC reporting and standard ARM64 suspend on baseline `13160180e` with this
+change applied. The local evidence archive is
+`~/.local/state/vinix/m1-lid-default-20261201.5dind7.tar.gz` with SHA-256
+`0f65ff783eddbd6c9b60eb2999fa4d59b0d8bb672a7c47232a43e57f26687480`.
+
+Physical M1 Air validation remains open for mailbox and PMU behavior, sensor
+accuracy, sleep power draw and device recovery.
 
 ## On an M1
 
@@ -338,6 +365,18 @@ Before trusting it, in this order:
    that its own charge limit setting agrees; then write 100.
 7. A sleep (`echo freeze > /sys/power/state` with a wake alarm set): `parks`
    one higher afterwards, `late_parks` 0, and the battery read at once.
+8. Check that `/sys/power/lid/state` reads `open` on a normal M1 Air boot.
+   Set `/sys/power/lid/action` to `ignore` and check the lid state while
+   closing and reopening it. Then select
+   `suspend`, set a wake alarm as a fallback, and run repeated lid cycles
+   on battery and on the charger. Check `last_wake` and `last_depth` in
+   `/sys/power/suspend_stats` for `lid` and `s2idle`. After each resume, check
+   the display and brightness, internal keyboard and trackpad, Wi-Fi,
+   speakers, USB and an SSD read and write. Record the battery drain over a
+   longer sleep separately.
+9. Run normal power-off from an SSD boot. Verify the Mac stays off until the
+   power button is pressed, then verify the SSD mounts cleanly and the last
+   test data is intact.
 
 ## Primary protocol references
 
@@ -349,6 +388,8 @@ Before trusting it, in this order:
 - Key commands: https://github.com/torvalds/linux/blob/master/drivers/mfd/macsmc.c
 - Battery and charger: https://github.com/AsahiLinux/linux/blob/asahi/drivers/power/supply/macsmc-power.c
 - Sensors and fans: https://github.com/torvalds/linux/blob/master/drivers/hwmon/macsmc-hwmon.c
+- Lid state: [Linux macsmc-input driver submission](https://lists.infradead.org/pipermail/linux-arm-kernel/2025-December/1087384.html)
+- Power-off sequence and PMU: [Linux macsmc-reboot driver](https://code.googlesource.com/linux/torvalds/linux/+/de03b17ec046d81c4713bc54306579b9024fc513/drivers/power/reset/macsmc-reboot.c), [t8103 device tree](https://raw.githubusercontent.com/AsahiLinux/linux/asahi/arch/arm64/boot/dts/apple/t8103.dtsi) and [SPMI controller](https://raw.githubusercontent.com/torvalds/linux/master/drivers/spmi/spmi-apple-controller.c)
 
 The device nodes were originally prepared against
 cf9d952376ca96af721a182b3604a07742717050 and integrated on top of the

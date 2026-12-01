@@ -31,6 +31,7 @@ sleep_after=never
 lid_action=suspend
 power_profile=auto
 pointer_speed=100
+renderer=auto
 ```
 
 `scale` is `auto`, `1` (100%) or `2` (200%). The other choices are `right`/`left`,
@@ -53,7 +54,8 @@ the display's may not be the later. `lid_action` is `suspend` (the default) or
 `ignore`, and `power_profile` is `auto` (the default), `performance`,
 `balanced` or `power_saver`. See [Power](#power). `pointer_speed` is one of
 `50`, `75`, `100` (the default), `150`, `200`, `300` and `400`; see
-[Mouse & trackpad](#mouse--trackpad).
+[Mouse & trackpad](#mouse--trackpad). `renderer` is `auto`, `gfx`, `mesa` or
+`software`. See [Graphics](#graphics).
 
 The compositor loads the snapshot before allocating its canvas or launching
 applications. After accepting Settings changes and applying any scale change,
@@ -250,9 +252,15 @@ the requests sent to `/dev/pointer` and the pane against a stand-in kernel.
 Select **Wi-Fi** to inspect `/dev/wlan0`. After the experimental Apple Wi-Fi
 driver has been enabled with the exact kernel argument `vinix.apple_wifi=1` and
 matching BCM4378 firmware has been loaded, Settings can turn the firmware radio
-on or off, start an asynchronous scan, and list the networks found. Results are
-shown strongest first with security, channel and RSSI. **Refresh** rereads the
+on or off and scan for networks. Results are shown strongest first with security,
+channel and RSSI. Select **Connect** beside a network and enter its Wi-Fi password
+if prompted. The password is masked and is cleared when submitted or cancelled.
+The status follows authentication. After the link comes up, the driver attaches
+it to the system IP stack and requests a DHCP lease. **Refresh** rereads the
 driver without starting a scan.
+
+BCM4378 and Apple N1 require a secured network. QCA9377 also supports open
+networks. To switch networks on BCM4378, turn Wi-Fi off and on, then scan again.
 
 The normal `desktop` deployment enables Wi-Fi without the other optional Apple
 drivers; `desktop-drivers` enables them all. The desktop image includes
@@ -261,10 +269,8 @@ drivers; `desktop-drivers` enables them all. The desktop image includes
 Firmware is not included, but a package created with `tools/m1-wifi/package`
 can be staged and loaded before the desktop starts by building with
 `--wifi-bundle=/path/to/wifi-bundle` (or the `VINIX_WIFI_BUNDLE` environment
-variable). Firmware packaging/manual loading and WPA2 credential entry remain
-in `wifi-ctl`; selecting a network in Settings does not join it. The
-device currently provides raw Ethernet rather than IPv4/IPv6 sockets, so a
-successful association is not yet ordinary Internet connectivity. See
+variable). `wifi-ctl` still handles manual firmware loading and command-line
+connections. See
 [`../tests/m1-wifi/README.md`](../tests/m1-wifi/README.md) for bring-up and
 hardware limitations.
 
@@ -310,19 +316,20 @@ refreshes at most once per second using the desktop's clock repaint.
 
 The percentage is a linear position in the device's advertised writable nit
 range: 0% selects `min_nits`, 100% selects `max_nits`. **0% does not turn off the
-panel.** No M1 panel maximum is hardcoded, and there is no software-dimming
-fallback. The requested and actual nit values are displayed separately;
-`pending=1` is shown as pending, not as proof the display changed. An unknown
+panel.** The driver can advertise a lower writable limit when panel firmware
+rejects the maximum listed in the device tree. The requested and actual nit
+values are displayed separately, and `pending=1` marks a queued update. An unknown
 level is not silently replaced by a default: the bar can select an explicit
 level, but relative +/- controls remain disabled until a level is known.
 
 ### Current hardware limitation
 
-The real t8103 internal-panel backend is opt-in with `vinix.apple_dcp=1` (or the
-deployment script's `--apple-dcp` switch). After its RTKit/IOMFB handshake,
-Vinix creates `/dev/apple-panel-bl` and Settings enables these controls. Without
-that option, on unsupported firmware/topology, or after a transport fault,
-Settings shows **Brightness driver not available** with disabled controls. See
+The standard M1 EFI desktop profiles set `vinix.apple_dcp=1` for the built-in
+display on a base M1 (t8103). Limine offers **Vinix without Apple DCP** as a
+recovery entry if the panel goes blank during boot.
+After a successful RTKit/IOMFB handshake Vinix creates `/dev/apple-panel-bl`
+and enables the brightness controls. Settings shows **Brightness control is
+unavailable** when the device is absent. See
 [`../tools/apple-backlight/README.md`](../tools/apple-backlight/README.md) for
 the hardware scope and diagnostic boot messages.
 
@@ -332,6 +339,39 @@ responses and I/O failures are displayed; none causes a default brightness
 write. Every action rereads status and bounds, including when an old hit target
 was clicked after device loss. Writes are one whole decimal nit command; a
 positive short write is an error and its suffix is never retried as a command.
+
+## Graphics
+
+**What draws the desktop** offers four choices, saved as `renderer`:
+
+| Choice | `renderer=` | What draws |
+| --- | --- | --- |
+| Automatic | `auto` | The first of the three below that works. |
+| Vinix gfx | `gfx` | gfx on the GPU, with no Mesa: the M1's G13 for now. |
+| Mesa (OpenGL ES) | `mesa` | gfx through Mesa's driver for the GPU. |
+| Software | `software` | The CPU. |
+
+The page also says what draws now and on which device, and why when that is not
+what was chosen. A choice applies at once, except Mesa: it is another executable,
+`/usr/bin/vinix-desktop-mesa`, so the page offers to restart the desktop, which
+closes the open windows. Mesa cannot be chosen where that executable is not
+installed; images built with `--with-asahi-gpu` have it.
+
+A GPU draws a test picture first, and the desktop compares every pixel of it with
+what the CPU draws. One that gets it wrong, reports an error or does not answer in
+two seconds is not used. One that fails later hands the screen back to the CPU,
+and the page shows what it reported. While a GPU is started, and until it has
+drawn three frames, its name is in `.vinix-renderer-starting` in the home
+directory, so a machine that stops there does not try the same again at its next
+start; choosing it again in Settings does. Automatic leaves the GPU alone when that
+file cannot be written. The login screen and first-run setup are always drawn by
+the CPU.
+
+The desktop publishes its state for this page in
+`/run/user/<uid>/vinix-desktop-renderer` (`/run/vinix-desktop-renderer` for root).
+`VINIX_GFX=cpu`, `agx`, `mesa` or `record` in the desktop's environment overrides
+the choice. `tools/tests/renderer_test.v` checks the choice, the page, and that a
+scene recorded for a GPU has the pixels it has drawn at once.
 
 ## Power
 

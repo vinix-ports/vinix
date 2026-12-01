@@ -970,6 +970,9 @@ settings.category.date_time
 settings.category.display
 ディスプレイ
 -----
+settings.category.graphics
+グラフィック
+-----
 settings.category.keyboard
 キーボード
 -----
@@ -1055,7 +1058,7 @@ settings.display.built_in
 内蔵ディスプレイ
 -----
 settings.display.dcp_required
-DCPバックエンドの統合がまだ必要です。
+M1の内蔵画面：起動時にApple DCPを有効にしてください。
 -----
 settings.display.enlarge
 設定ウィンドウを広げると操作できます。
@@ -1073,7 +1076,7 @@ settings.display.error.permission
 権限がありません。明るさの操作には書き込み権限が必要です。
 -----
 settings.display.error.unavailable
-明るさドライバを利用できません。
+明るさを調整できません。
 -----
 settings.display.pending
 ディスプレイドライバで明るさの要求を処理中です。
@@ -1110,6 +1113,60 @@ settings.display.unavailable
 -----
 settings.display.unknown
 不明
+-----
+settings.graphics.heading
+デスクトップの表示方法
+-----
+settings.graphics.note
+デスクトップとウインドウはこのいずれかで表示されます。
+-----
+settings.graphics.automatic
+自動
+-----
+settings.graphics.automatic_note
+GPU を優先し、使用できない場合は CPU
+-----
+settings.graphics.gfx
+Vinix gfx
+-----
+settings.graphics.gfx_note
+Mesa を使わない Vinix のグラフィック API
+-----
+settings.graphics.mesa
+Mesa (OpenGL ES)
+-----
+settings.graphics.mesa_note
+Mesa のドライバー。メモリを多く使用
+-----
+settings.graphics.software
+ソフトウェア
+-----
+settings.graphics.software_note
+すべて CPU で表示
+-----
+settings.graphics.restart_desktop
+選択するにはデスクトップを再起動してください。
+-----
+settings.graphics.unknown
+デスクトップの表示方法を確認できません。
+-----
+settings.graphics.now
+現在の方法
+-----
+settings.graphics.device
+デバイス
+-----
+settings.graphics.cpu
+CPU
+-----
+settings.graphics.mesa_restart
+デスクトップの再起動後に Mesa を使用します。ウインドウは閉じます。
+-----
+settings.graphics.restart
+再起動
+-----
+settings.graphics.problem
+選択した方法は使用されていません:
 -----
 settings.keyboard.layout.french
 フランス語
@@ -1226,7 +1283,7 @@ settings.wifi.enlarge
 設定ウィンドウを広げると操作できます。
 -----
 settings.wifi.error.disabled
-検索する前にWi-Fiをオンにしてください。
+Wi-Fiをオンにしてください。
 -----
 settings.wifi.error.invalid
 Wi-Fiドライバの応答が無効です。
@@ -1245,6 +1302,33 @@ Wi-Fiデバイスを利用できません。vinix.apple_wifi=1で起動してく
 -----
 settings.wifi.hidden_network
 <非公開ネットワーク>
+-----
+settings.wifi.join.button
+接続
+-----
+settings.wifi.join.cancel
+キャンセル
+-----
+settings.wifi.join.password
+Wi-Fiのパスワード
+-----
+settings.wifi.join.password_hint
+印刷可能なASCII文字を8～63文字入力してください。
+-----
+settings.wifi.join.unavailable
+Wi-Fiに接続できません。
+-----
+settings.wifi.join.gone
+ネットワークが見つかりません。再検索してください。
+-----
+settings.wifi.join.failed
+このネットワークに接続できませんでした。
+-----
+settings.wifi.join.unsupported
+このアダプタには暗号化されたネットワークが必要です。
+-----
+settings.wifi.join.unsupported_short
+非対応
 -----
 settings.wifi.list.driver_error
 ドライバエラーでWi-Fiが停止しました。再起動して再試行してください。
@@ -1301,7 +1385,7 @@ settings.wifi.signal
 {0} dBm
 -----
 settings.wifi.state.authenticated
-Wi-Fi接続を認証しました。
+Wi-Fiに接続しました。
 -----
 settings.wifi.state.connecting
 Wi-Fiネットワークに接続中...
@@ -1906,6 +1990,12 @@ Android APKが終了しました。
 activity.column.cpu_time
 CPU時間（秒）
 -----
+activity.column.gpu
+% GPU
+-----
+activity.column.gpu_time
+GPU時間
+-----
 activity.column.ppid
 親PID
 -----
@@ -2163,6 +2253,12 @@ activity.search
 -----
 activity.sort_by.cpu_time
 CPU時間順に並べ替え
+-----
+activity.sort_by.gpu
+GPU使用率で並べ替え
+-----
+activity.sort_by.gpu_time
+GPU時間で並べ替え
 -----
 activity.sort_by.ppid
 親PID順に並べ替え

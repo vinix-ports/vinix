@@ -97,6 +97,15 @@ The read-only root and persistent/writable data options may be combined, but
 their UUIDs must be **different**. The selected read-only root must contain a
 `/root` mountpoint when `vinix.persist` is also used.
 
+The [macOS installer](../installer/macos/README.md) can also prepare a writable
+VJFS root on its own new partition. Its **Vinix on SSD** entry uses
+`vinix.disk=apple-ssd` with `vinix.apple_ans=1` and the exact
+`vinix.ans_rw=PARTUUID=...` for that partition. A new partition carries an
+installer seed that allows first-boot formatting and a retry if it is
+interrupted. Vinix removes the seed durably before starting userspace. A
+subsequent boot requires the installed-system marker and a usable root.
+The installer adds an initramfs recovery entry to the same ESP.
+
 ## Preparing the persistent ext2 volume
 
 Create the filesystem from a trusted OS while the dedicated partition is
@@ -115,11 +124,20 @@ Writable mounts accept clean revision-0/1 ext2 with 1/2/4 KiB blocks, FILETYPE,
 sparse-super/large-file read compatibility and optional extended attributes.
 They support regular-file create/read/write/truncate, sparse holes, directories,
 short inline symlinks, hard links, same-directory rename and unlink/rmdir.
-Cross-directory directory rename, indexed directories, files beyond direct plus
-single-indirect addressing, unlinking an open file, persistent chmod/chown/time
-updates and replacing a directory by rename are not supported. Operations whose
-on-disk semantics are implemented return explicit errors instead of becoming
-RAM-only namespace changes.
+Permission bits, owners and times (in whole seconds) are stored, and the names of
+one file share them. Cross-directory directory rename, indexed directories, files
+beyond direct plus single-indirect addressing, unlinking an open file and replacing
+a directory by rename are not supported. Operations whose on-disk semantics are
+implemented return explicit errors instead of becoming RAM-only namespace changes.
+Reading a file does not change its access time. The last name of a file can stay
+busy for some seconds after another of its names was removed.
+
+Kernels before November 30, 2026 stored no permission bits, owner or times: what
+they made is on the disk as root's, with mode 000 and dated 1970. After a restart its
+user could not open it, and within a session a file became so with its first write.
+A later kernel gives such files and directories mode 600 and 700 when it mounts the
+volume, and `vinix-account init` gives what is in a home back to its user at every
+boot, which stores both. Execute permission was not recorded and is not restored.
 
 The superblock is marked dirty immediately before VFS publication and clean
 only during Vinix's orderly PID-1 reboot/poweroff path. After a reset, crash or

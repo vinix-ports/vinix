@@ -8,9 +8,11 @@ A small desktop environment for Vinix, written in V and built on
 It maps `/dev/fb0`, reads the pointer from `/dev/pointer` and the keyboard from
 its controlling terminal, and composes every frame itself without a display
 server or toolkit underneath it. It draws and presents through gfx, Vinix's
-own graphics API ([gfx/README.md](../gfx/README.md)): one static executable on
-every machine, with no Mesa, EGL or LLVM in it. gfx runs its command buffers
-on the CPU today; its Apple GPU backend is where AGX execution comes next.
+own graphics API ([gfx/README.md](../gfx/README.md)), on the GPU of an M1 and on
+the CPU elsewhere: one static executable on every machine, with no Mesa, EGL or
+LLVM in it. An image with Mesa also has `vinix-desktop-mesa`, the same desktop
+drawing through Mesa, which the ordinary one becomes when Settings asks for it
+([Graphics](SETTINGS.md#graphics)).
 
 The app-by-app comparison with macOS, implemented utility improvements and
 the proposed missing utility applications are in [UTILITIES.md](UTILITIES.md).
@@ -156,6 +158,11 @@ What it does:
 - native **Blender**: a Vinix GHOST backend renders with surfaceless EGL and
   publishes directly into a compositor-owned Vinix window, with no Xorg or
   Wayland server in the path
+- **Vendetta** is included in the amd64 and arm64 desktop ISO builds and in the
+  compact arm64 images deployed to M1 Macs. Open it from Start or run
+  `vendetta /path/to/video` in Terminal. Its native window
+  backend sends OpenGL frames and receives input over the Vinix framebuffer
+  protocol. Full local desktop builds include it with `--with-vendetta`.
 - **framebuffer windows for any language**: request a shared XRGB pixel buffer
   over a Unix socket and wait on that descriptor for input, resize, focus, close,
   and frame acknowledgements; see [the protocol and client](FRAMEBUFFER.md)
@@ -247,7 +254,8 @@ typing any word with a q in it drop the user back to the console.
     platform.c.v   V POSIX bindings, terminal state, mmap, clocks and directories
     render.v       a ui2 backend that draws an element tree into a framebuffer
     canvas.v       the renderer: spans, rounded rects, clipping, blend
-    canvas_gfx.v   the gfx device and command buffer the canvas draws through
+    canvas_gfx.v   the gfx command buffer the canvas draws through; scenes recorded for a GPU
+    renderer.v     what draws: gfx on the GPU, Mesa or the CPU, and what to do when one fails
     font.v         text, from the coverage atlases in font_data.v
     framebuffer.v  /dev/fb0: geometry over ioctl, pixels over mmap, frames by gfx copy
     gpu_present.v / gpucore/core.v  console mode switch and startup trace
@@ -273,7 +281,7 @@ the target has no `gg` or Sokol, so `-d ui2_headless` compiles ui2's
 declarative core without its renderer, and this program supplies the renderer
 instead. Its rectangles, image patches, glyphs and window surfaces are recorded
 into gfx command buffers; rounded corners and shadows are still computed a
-pixel at a time.
+pixel at a time, and recorded as small images when a GPU draws.
 
 Two conventions extend ui2 for this backend, both documented at the top of
 `render.v`: an `image_path` of `builtin:<name>` draws a vector glyph the
@@ -573,6 +581,37 @@ coordinates in its environment; neither `DISPLAY` nor `WAYLAND_DISPLAY` is set.
 The on-demand Alpine package continues to supply Blender's shared data and
 runtime libraries.
 
+## Vinix AirDrop
+
+Vinix AirDrop ships with the ARM64 and amd64 desktop images. Open it from
+Start or search for AirDrop. Build and open the Finder-launchable macOS app
+from the repository root.
+
+```sh
+build-support/run-v-tool.sh desktop/tools/build-airdrop.v macos
+open "build/Vinix AirDrop.app"
+```
+
+Connect both devices to the same Wi-Fi network and open Vinix AirDrop on
+both. On the recipient, choose **Receive** and **Turn on Receive**. On the
+sender, choose a file and select the recipient. Verify that the eight-digit
+codes on the two screens match, then choose **Codes match** on the sender
+and **Accept file** on the recipient. Received files go to Downloads by
+default. An existing file keeps its name and the new file gets a numbered suffix.
+Use **Change** under **Receive** to save to another folder.
+
+The recipient is discoverable for up to five minutes and accepts one file
+of up to 32 GiB per session. Discovery uses IPv4 UDP broadcast and encrypted
+transfers use TCP, both on port 43182. If discovery is filtered, enter the
+recipient's IPv4 address manually. On macOS, grant Vinix AirDrop local network
+access when prompted. The two clients use the Vinix AirDrop protocol.
+
+Run the protocol and file-handling tests with the same builder.
+
+```sh
+build-support/run-v-tool.sh desktop/tools/build-airdrop.v test
+```
+
 ## The file browser
 
 `files.v` is Vinix's own application, and it reads a real
@@ -828,10 +867,12 @@ and child-first process-tree termination, reporting permission or exit errors.
 
 Search by name or PID, filter applications, your processes, active processes or
 root-owned system processes, and switch between a flat list and a parent/child
-tree. Matching tree rows keep their ancestors for context. Columns for CPU,
-resident memory, PID, parent PID, thread count, accumulated CPU time, user and
-state can be selected and sorted. Scrolling and selection follow the PID across
-sampling and sorting. Refresh can be paused or set to 0.5, 1, 2 or 5 seconds.
+tree. Matching tree rows keep their ancestors for context. The default columns
+include CPU Time, Threads, % GPU and GPU Time alongside CPU, resident memory and
+PID. CPU Time and GPU Time show cumulative seconds. Use Columns to select what
+to show and click a heading to sort. Scrolling and selection follow the PID
+across sampling and sorting. Refresh can be paused or set to 0.5, 1, 2 or 5
+seconds.
 
 The inspector shows the executable, full arguments, status, memory maps,
 private/shared memory, open descriptors and socket targets. Its I/O tab shows
@@ -848,9 +889,14 @@ the process list is a percentage of one CPU, so multithreaded work can exceed
 100 percent. The machine graph is normalized across its cores. Memory in the
 list is resident memory; the inspector separately reports mapped space.
 
-The GPU view records accepted driver command submissions and their rate. It
-labels hardware utilization, dedicated-memory and power sensors unavailable
-until drivers expose them. Energy shows voltage and signed current/power readings
+The process list attributes completed Apple AGX G13 vertex, fragment and compute
+time to the process that submitted the work. GPU Time sums time across engines.
+% GPU uses its change over the refresh interval, capped at 100%. It can jump
+when work spanning several intervals completes. Without a matching previous
+sample or a supported driver, % GPU displays a dash.
+
+The GPU view records accepted driver command submissions and their rate.
+Energy shows voltage and signed current/power readings
 from supported Apple SMC sensors plus battery history; missing sensors and
 per-application energy impact are unavailable. Swap and memory compression are
 also explicitly unsupported rather than inferred from unrelated counters.
@@ -862,12 +908,11 @@ duration. Without a saved configuration, Files and the development Terminal
 retain their default startup behavior. Launch latency is separate from CPU
 impact, which has not been measured.
 
-The fixed version-1 `/dev/processes` ABI remains unchanged: snapshots are taken
-under the process-table lock and contain cumulative CPU nanoseconds and
-resident bytes. Additional counters use `/proc/stat`, `/proc/activity_io`,
-`/proc/activity_gpu` and `/proc/<pid>/io`; full arguments are retained by exec.
-The new counters and job control require booting the rebuilt kernel. Older
-kernels still run the app and show unavailable data where appropriate.
+The app reads `/dev/processes-v2` for GPU counters and process identity, with
+`/dev/processes` as a fallback for older kernels. Both devices take snapshots
+under the process-table lock. Additional counters use `/proc/stat`,
+`/proc/activity_io`, `/proc/activity_gpu` and `/proc/<pid>/io`. Boot the rebuilt
+kernel to see per-process GPU usage on supported hardware.
 
 `desktop/tools/test-activity.sh` checks the application, controls and allocation
 lifetimes. `tests/activity-monitor/run` boots architecture-specific syscall,

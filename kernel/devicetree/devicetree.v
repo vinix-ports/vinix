@@ -60,6 +60,8 @@ __global (
 	dt_strings   voidptr
 	dt_struct    voidptr
 	dt_apple_adt bool
+	// What adt_chip_id() found, or 0 until it is asked.
+	dt_chip_id   u32
 )
 
 // Returns true if the device tree was successfully parsed.
@@ -315,6 +317,18 @@ fn find_compatible_in(node &DTNode, compat string) ?&DTNode {
 // little-endian vendor values; only the cell properties are big-endian.
 pub fn is_apple_adt() bool {
 	return dt_apple_adt
+}
+
+// The SoC that iBoot's tree is of, 0x6050 for the M5 Pro and Max, or 0.
+pub fn adt_chip_id() u32 {
+	if !dt_apple_adt {
+		return 0
+	}
+	if dt_chip_id == 0 {
+		chosen := find_node('/chosen') or { return 0 }
+		dt_chip_id = get_le_u32(chosen, 'chip-id') or { u32(0) }
+	}
+	return dt_chip_id
 }
 
 fn has_property(node &DTNode, name string) bool {

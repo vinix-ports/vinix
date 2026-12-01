@@ -1,29 +1,43 @@
 # Apple Studio Display on the M1 Air
 
-Vinix can use one Apple Studio Display as its framebuffer output when the
+Vinix can use an Apple Studio Display as its framebuffer output when the
 Apple boot firmware and the m1n1/U-Boot chain have established the
-Thunderbolt/USB-C scanout. The kernel deliberately preserves that scanout; it
-does not attempt a display mode change after taking control.
+Thunderbolt/USB-C scanout. Vinix preserves the firmware display timings.
 
-The kernel monitors both CD321x Type-C controllers after boot. It polls cable
-presence and the negotiated DP, Thunderbolt, or USB4 mode every 100 ms and
-debounces transitions for 500 ms. First attach deliberately does not require
-DisplayPort HPD, because HPD may remain low until firmware starts the external
-DCP. The current aggregate state is also readable from
-`/dev/display-hpd` as `connected`, `disconnected`, or `unavailable`.
+The `desktop` deployment profile uses `vinix.display=auto`. It selects the
+largest usable firmware framebuffer and monitors both CD321x Type-C ports.
+When booting on the panel alone, it starts internal DCP for brightness and
+panel modesetting. When firmware supplies an external scanout, Vinix uses it
+and leaves internal DCP off.
 
-Two attach cases are supported:
+The monitor polls every 100 ms and debounces transitions for 500 ms. An
+automatic first-attach restart requires DisplayPort negotiation or HPD on a
+port observed physically unplugged since boot. This keeps an attachment that
+negotiates late after reboot from triggering another restart. The explicit
+Studio Display profile also accepts Thunderbolt or USB4 negotiation as an
+attach signal. The aggregate state is readable from `/dev/display-hpd` as
+`connected`, `disconnected`, or `unavailable`.
 
+The behavior depends on the framebuffers available at boot.
+
+- If firmware exposes two independent, reserved RGB framebuffers on the
+  M1 Air, and exactly one has the panel's 2560×1600 geometry, Vinix routes
+  `/dev/fb0` and the console to the external surface on attach and back to
+  the panel on detach. Existing mappings stay on their original surfaces.
+  The desktop reopens the device on its next output check and keeps the
+  session running.
 - When firmware handed Vinix the Studio Display framebuffer, unplugging and
   reconnecting it keeps the same single output and repaints an idle console
   without rebooting.
-- When Vinix booted on the M1 Air's 2560x1600 internal panel, connecting the
-  Studio Display triggers one warm reboot. Leave the cable attached: iBoot and
-  m1n1 train the link on that boot, then Vinix selects the external framebuffer.
+- When firmware supplied only the M1 Air's 2560×1600 panel, a qualifying new
+  attachment triggers a warm reboot. Leave the cable attached so iBoot and
+  m1n1 can train the link and expose the external framebuffer on the next
+  boot. Set `vinix.display_coldplug=off` to keep monitoring and turn off the
+  restart.
 
-The second path is a boot-firmware recovery, not a native modeset. Vinix shuts
-down ANS storage first and cancels the reboot if that shutdown fails. It is
-restricted to the exact base-M1 Air panel mode; an unknown framebuffer is
+For cold-attach recovery, Vinix shuts down ANS storage first and cancels the
+reboot if that shutdown fails. Recovery is restricted to the exact base-M1 Air
+panel mode. An unknown framebuffer is
 never rebooted. On a MacBook Air, clamshell mode remains the most reliable way
 to make firmware choose the Studio Display as the single boot output.
 
@@ -38,10 +52,26 @@ inherit.
 
 ## Build and deploy
 
+Deploy with `sudo ~/code/kek.sh desktop` and choose **Vinix** for automatic
+switching. The default deployment uses the built-in-panel profile.
+**Vinix on Studio Display** uses the same desktop image with the explicit
+external profile.
+
+For an already installed image without that menu entry, select **Vinix**
+in Limine and press **E**. Append the following to the `cmdline:` line,
+then press **Ctrl+X**. Leave the display connected while booting.
+
+```text
+vinix.display=external vinix.display_hotplug=1 vinix.display_coldplug=reboot vinix.apple_dcp=0
+```
+
+To make Studio Display the default output entry, deploy the external-display
+profile.
+
 Build the desktop image and the AArch64 kernel as usual:
 
 ```sh
-./scripts/build-desktop-aarch64.sh
+./scripts/build-desktop-aarch64.sh --compact-initramfs --without-vendetta
 make -C kernel ARCH=aarch64 CC=clang
 ```
 
@@ -71,8 +101,8 @@ sudo ~/code/kek.sh studio
 - add `vinix.apple_dcp=0` and enforce that override in the kernel, because the
   current experimental DCP driver binds the built-in panel and can reset the
   display fabric underneath the inherited external scanout;
-- register only the selected surface as `/dev/fb0`, so the desktop and kernel
-  console render to the same output.
+- register `/dev/fb0` for the selected output. With two eligible surfaces the
+  name follows the debounced external connection state.
 
 The expected kernel lines are:
 
@@ -85,9 +115,13 @@ apple-typec: polling 2 Type-C ports on I2C 0x235010000
 ```
 
 The GOP number and mode depend on what firmware exposes. When both panel and
-external GOP handles exist, the first number should identify the 5K surface.
+external surfaces qualify, the kernel logs
+`display: internal and external firmware framebuffers available for live switching`
+and logs the selected surface after each change. Verify that the console and a
+running desktop follow attach and detach without restarting. Check that any
+windows open before the switch are still present after it.
 
-If Vinix initially boots on the internal panel, the expected attach lines are:
+If Vinix boots with only the internal framebuffer, the expected attach lines are:
 
 ```text
 apple-typec: external display attached (debounced Type-C mode)
@@ -109,17 +143,19 @@ negotiation.
 - Unplug/replug of the firmware-established Studio Display output is
   supported. Vinix retains the framebuffer, observes HPD, and repaints its
   text console when the link returns.
-- A first connection after Vinix booted on the internal panel is recovered by
+- A first connection after Vinix booted with only the internal framebuffer is recovered by
   an automatic warm reboot. There is no external GOP surface before that
   reboot, so the screen does not switch in place.
-- Switching between the internal panel and Studio Display therefore still
-  crosses a reboot; Vinix intentionally exposes one framebuffer output.
+- On a two-surface handoff, live switching selects a firmware scanout at its
+  existing timing. With a single surface, switching outputs still requires
+  firmware to select the other connector on a new boot.
 - The display's speakers, camera, microphones, and downstream USB hub are not
   part of framebuffer handoff support.
 - If the Studio Display never shows the firmware/U-Boot UI after recovery, no
   external GOP exists for Vinix to inherit. An in-place attach in that state
   needs the Apple HPM Type-C, ATC PHY/crossbar, external DCP, and DPTX protocol
-  stack; the existing internal-panel DCP experiment is not a substitute.
+  stack. Aurora's base-M1 device tree describes the separate external DCP and
+  routes for both ports. [Aurora M1 laptop display routing](https://github.com/omacom/linux-aurora/blob/bed544bdf93a496ebf70ba180923bab12b6e01cf/arch/arm64/boot/dts/apple/t8103-jxxx.dtsi#L187)
 
 For a failed hardware boot, first use the normal `diag`/`halt` modes described
 by `scripts/kek.sh` to confirm the kernel is entered. If the internal panel shows the

@@ -970,6 +970,9 @@ Date & Time
 settings.category.display
 Display
 -----
+settings.category.graphics
+Graphics
+-----
 settings.category.keyboard
 Keyboard
 -----
@@ -1055,7 +1058,7 @@ settings.display.built_in
 Built-in display
 -----
 settings.display.dcp_required
-DCP backend integration is still required.
+M1 built-in display: enable Apple DCP at boot.
 -----
 settings.display.enlarge
 Enlarge Settings to show its controls.
@@ -1073,7 +1076,7 @@ settings.display.error.permission
 Permission denied. Brightness control requires write access.
 -----
 settings.display.error.unavailable
-Brightness driver not available.
+Brightness control is unavailable.
 -----
 settings.display.pending
 Brightness request pending in the display driver.
@@ -1110,6 +1113,60 @@ Unavailable
 -----
 settings.display.unknown
 Unknown
+-----
+settings.graphics.heading
+What draws the desktop
+-----
+settings.graphics.note
+The desktop, its windows and their text are drawn by one of these.
+-----
+settings.graphics.automatic
+Automatic
+-----
+settings.graphics.automatic_note
+The GPU when it works, otherwise the CPU
+-----
+settings.graphics.gfx
+Vinix gfx
+-----
+settings.graphics.gfx_note
+Vinix's own graphics API on the GPU, no Mesa
+-----
+settings.graphics.mesa
+Mesa (OpenGL ES)
+-----
+settings.graphics.mesa_note
+Mesa's driver for the GPU, more memory
+-----
+settings.graphics.software
+Software
+-----
+settings.graphics.software_note
+The CPU draws everything
+-----
+settings.graphics.restart_desktop
+Restart the desktop to choose this.
+-----
+settings.graphics.unknown
+The desktop did not say what it draws with.
+-----
+settings.graphics.now
+Drawing now
+-----
+settings.graphics.device
+Device
+-----
+settings.graphics.cpu
+CPU
+-----
+settings.graphics.mesa_restart
+Mesa draws once the desktop has restarted. That closes open windows.
+-----
+settings.graphics.restart
+Restart desktop
+-----
+settings.graphics.problem
+The chosen renderer is not in use:
 -----
 settings.keyboard.layout.french
 French
@@ -1226,7 +1283,7 @@ settings.wifi.enlarge
 Enlarge Settings to show its controls.
 -----
 settings.wifi.error.disabled
-Turn Wi-Fi on before scanning.
+Turn Wi-Fi on first.
 -----
 settings.wifi.error.invalid
 Invalid Wi-Fi driver response.
@@ -1245,6 +1302,33 @@ Wi-Fi device not available. Boot with vinix.apple_wifi=1.
 -----
 settings.wifi.hidden_network
 <Hidden network>
+-----
+settings.wifi.join.button
+Connect
+-----
+settings.wifi.join.cancel
+Cancel
+-----
+settings.wifi.join.password
+Wi-Fi password
+-----
+settings.wifi.join.password_hint
+Use 8–63 printable ASCII characters.
+-----
+settings.wifi.join.unavailable
+Wi-Fi is unavailable for connecting.
+-----
+settings.wifi.join.gone
+This network is no longer available. Scan again.
+-----
+settings.wifi.join.failed
+Could not connect to this network.
+-----
+settings.wifi.join.unsupported
+This adapter requires a secured network.
+-----
+settings.wifi.join.unsupported_short
+Unsupported
 -----
 settings.wifi.list.driver_error
 Wi-Fi stopped after a driver error; reboot to retry.
@@ -1301,7 +1385,7 @@ settings.wifi.signal
 {0} dBm
 -----
 settings.wifi.state.authenticated
-Wi-Fi link authenticated.
+Connected to Wi-Fi.
 -----
 settings.wifi.state.connecting
 Connecting to a Wi-Fi network...
@@ -1905,7 +1989,13 @@ android.exited
 The Android APK has exited.
 -----
 activity.column.cpu_time
-CPU time (s)
+CPU Time
+-----
+activity.column.gpu
+% GPU
+-----
+activity.column.gpu_time
+GPU Time
 -----
 activity.column.ppid
 Parent PID
@@ -2164,6 +2254,12 @@ Search name or PID
 -----
 activity.sort_by.cpu_time
 Sort by CPU time
+-----
+activity.sort_by.gpu
+Sort by GPU usage
+-----
+activity.sort_by.gpu_time
+Sort by GPU time
 -----
 activity.sort_by.ppid
 Sort by parent PID

@@ -66,6 +66,10 @@ fn (mut d Desktop) physical_typing(raw string, key int, modifiers int, fd int) s
 fn (mut d Desktop) pump_physical_key(mut keyboard Keyboard, key int, value int) {
 	if key <= 0 || key >= keyboard.held.len { return }
 	keyboard.held[key] = value != 0
+	if key in [key_brightness_down, key_brightness_up] && value != 0 {
+		d.idle_key_input()
+	}
+	if handle_brightness_key(key, value) { return }
 	if key == 255 { return } // Apple Fn remaps navigation; Kitty has no Fn bit.
 	if value == 1 {
 		keyboard.aliases[key] = if keyboard.held[255] {
@@ -221,6 +225,7 @@ fn (mut kbd Keyboard) poll_setup_text(secret bool) string {
 		key, value := physical_packet(unsafe { &kbd.packet[0] }, count)
 		if value < 0 || key <= 0 || key >= kbd.held.len { continue }
 		kbd.held[key] = value != 0
+		if handle_brightness_key(key, value) { continue }
 		if value == 1 && key == 58 { kbd.caps = !kbd.caps }
 		if value == 1 && key == 69 { kbd.num = !kbd.num }
 		if value == 0 || key == 255 { continue }
@@ -259,16 +264,10 @@ fn (mut d Desktop) pump_key_text(fd int, raw string, key int, modifiers int, val
 	mut shortcut_keys := keys
 	if key > 0 && modifiers & 14 != 0 && d.focused_kitty_window() && !d.start_menu_open {
 		info := physical_identity(key, .us)
-		mut encoded := KeyEncoding{}
-		if info.final == `u` && info.number > 0 {
-			encoded.byte(27)
-			encoded.byte(`[`)
-			encoded.decimal(info.number)
-			encoded.byte(`;`)
-			encoded.decimal((modifiers & 63) + 1)
-			encoded.byte(`u`)
+		encoded := if info.final == `u` && info.number > 0 {
+			csi_u_chord(info.number, modifiers & 63)
 		} else {
-			encoded = legacy_physical_key(key, modifiers, value)
+			legacy_physical_key(key, modifiers, value)
 		}
 		if encoded.length > 0 {
 			shortcut_keys = unsafe { tos(&encoded.bytes[0], encoded.length).clone() }
@@ -296,16 +295,9 @@ fn (mut d Desktop) pump_key_text(fd int, raw string, key int, modifiers int, val
 		return 0
 	}
 
-	// Keep the original panel brightness binding for the legacy input path.
-	mut rest := if key > 0 && d.focused_kitty_window() && !d.start_menu_open {
-		// Toolkit-independent applications need the ordinary F1/F2 keys too.
-		controls
-	} else {
-		d.take_brightness_keys(controls)
-	}
-	if rest.len == 0 {
-		return 0
-	}
+	// Keep the F1/F2 fallback for consoles without physical key events.
+	mut rest := if key <= 0 { d.take_brightness_keys(controls) } else { controls }
+	if rest.len == 0 { return 0 }
 	rest = d.take_files_settings_shortcut(rest)
 	if rest.len == 0 {
 		return 0
@@ -423,7 +415,6 @@ const key_ctrl_k = u8(0x0b)
 const key_ctrl_n = u8(0x0e)
 const key_ctrl_p = u8(0x10)
 const key_ctrl_q = u8(0x11)
-// F1 and F2, as the Apple SPI keyboard encodes them. They are the brightness
-// keys printed on the machine's own keycaps, so they drive the panel here.
+// Legacy consoles can only report F1/F2 as terminal sequences.
 const key_f1 = '\x1bOP'
 const key_f2 = '\x1bOQ'

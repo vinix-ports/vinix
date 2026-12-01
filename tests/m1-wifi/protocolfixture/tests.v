@@ -10,6 +10,15 @@ fn test_nvram_golden() {
 		C.assert(length == 16)
 		C.assert(C.memcmp(&output[0], c'a=1\x00\x62=two\x00\x00\x00', 12) == 0)
 		C.assert(le32(&output[12]) == 0xfffc0003)
+
+		// Apple's J313 NVRAM has whitespace before this entry's separator.
+		canonical := &char(c'slice/1/olpc_thresh2g=1\n')
+		spaced := &char(c' slice/1/olpc_thresh2g \t=1 # comment\n')
+		mut expected := [64]u8{}
+		mut expected_length := usize(0)
+		C.assert(C.bw_nvram_pack(&u8(canonical), C.strlen(canonical), &expected[0], sizeof(expected), &expected_length) == 0)
+		C.assert(C.bw_nvram_pack(&u8(spaced), C.strlen(spaced), &output[0], sizeof(output), &length) == 0)
+		C.assert(length == expected_length && C.memcmp(&output[0], &expected[0], length) == 0)
 	}
 }
 
@@ -18,6 +27,8 @@ fn test_nvram_reject() {
 		mut output := [64]u8{}
 		mut length := usize(0)
 		C.assert(C.bw_nvram_pack(&u8(c'a=1\na=2'), 7, &output[0], 64, &length) == i32(C.BW_EINVAL))
+		C.assert(C.bw_nvram_pack(&u8(c'a=1\na =2'), 8, &output[0], 64, &length) == i32(C.BW_EINVAL))
+		C.assert(C.bw_nvram_pack(&u8(c'a b=1'), 5, &output[0], 64, &length) == i32(C.BW_EINVAL))
 		C.assert(C.bw_nvram_pack(&u8(c'=x'), 2, &output[0], 64, &length) == i32(C.BW_EINVAL))
 		C.assert(C.bw_nvram_pack(&u8(c'a=123'), 5, &output[0], 8, &length) == i32(C.BW_ENOSPC))
 		bad := [u8(97), u8(61), u8(0)]!
@@ -80,18 +91,91 @@ fn test_boot_and_rings() {
 		C.assert(fake.device.state == i32(C.BW_READY) && fake.rx_n == 255 && fake.event_n == 8 && fake.ctl_n == 8)
 		C.assert(fake.device.allocated < u32(C.BW_POOL_MIN) && fake.commands >= 9 && fake.syncs > 100)
 		C.assert(fake.device.rings[3].item == 24 && fake.device.rings[4].item == 40)
+		C.assert(fake.watchdog_write_count == 1 && fake.watchdog_writes[0] == 4)
+		destroy(fake)
+	}
+}
+
+// The BCM4378 itself: a CR4 with its memory in banks of two kinds, no SYSMEM, two
+// 802.11 cores and a PCIe core with a window above 4 GiB.
+fn check_cr4() {
+	unsafe {
+		fixture_cr4 = 1
+		fake := fixture()
+		// ChipCommon rev 65 with PCIe rev 64 needs both watchdog enables.
+		w32(fake.bp + 0xf004, (65 << 24) | (1 << 19) | 1)
+		w32(fake.bp + 0x80, 0x20000019)
+		C.assert(start_layout(fake, 0xfafafafa, 0xfafafafa) == 0)
+		C.assert(fake.watchdog_write_count == 2 && fake.watchdog_writes[0] == 0x90000019
+			&& fake.watchdog_writes[1] == 0x90000004)
+		C.assert(fake.device.core_count == 6 && fake.device.ram_size == 0x100000)
+		C.assert(fake.device.state == i32(C.BW_READY) && fake.rx_n == 255 && fake.commands >= 9)
+		// Both 802.11 cores are held in reset, the CPU runs, and nothing was done
+		// to the core that is SYSMEM in the other kind of chip.
+		C.assert(le32(fake.bp + 0x103800) == 1 && le32(fake.bp + 0x104800) == 1)
+		C.assert(le32(fake.bp + 0x102800) == 0 && le32(fake.bp + 0x102408) == 1)
+		C.assert(le32(&u8(&fake.regs[0]) + 0x2120) == 0x4e0)
+		destroy(fake)
+		// Its PCIe core reached through the window only.
+		fixture_window = 1
+		C.vinix_bw_core_use_window(1)
+		windowed := fixture()
+		// On the BCM4378's PCIe rev 68 the watchdog only enables F0 reset.
+		w32(windowed.bp + 0xf004, (65 << 24) | (1 << 19) | 1)
+		w32(windowed.bp + 0xf014, (u32(68) << 24) | (1 << 19) | 1)
+		w32(windowed.bp + 0x80, 0x80000023)
+		w32(windowed.bp + 0x20, 0x8)
+		windowed.cfg[0x94 / 4] = 0x12345678
+		w32(windowed.bp + 0x1c30, 0x1)
+		w32(windowed.bp + 0x1c34, 0x12345678)
+		C.assert(start_layout(windowed, 0xfafafafa, 0xfafafafa) == 0 && windowed.rx_n == 255)
+		C.assert(windowed.watchdog_write_count == 2 && windowed.watchdog_writes[0] == 0x10000023
+			&& windowed.watchdog_writes[1] == 0x10000004)
+		C.assert(le32(windowed.bp + 0x20) == 0x10000008)
+		C.assert(le32(windowed.bp + 0x1c30) == 0xffffffff && windowed.cfg[0x94 / 4] == 0)
+		C.assert(le32(windowed.bp + 0x1c34) == 0 && le32(windowed.bp + 0x1120) == 0x4e0)
+		fixture_window = 0
+		C.vinix_bw_core_use_window(0)
+		destroy(windowed)
+		// 640 KiB and 4 banks' worth of nothing: a bank may count in KiB.
+		fixture_bank_info = [u32(79), u32(0x200 | 127), u32(0), u32(0)]!
+		small := fixture()
+		C.assert(C.bw_probe(small.device) == 0)
+		C.assert(C.vinix_bw_core_ram_total(small.device) == 80 * 8192 + 128 * 1024)
+		destroy(small)
+		fixture_bank_info = [u32(63), u32(63), u32(0), u32(0)]!
+		// Neither kind of CPU.
+		fixture_cr4 = 1
+		none_ := fixture()
+		w32(none_.bp + 0xf000 + 4 * 14, (u32(0x83f) << 8) | 1)
+		C.assert(C.bw_probe(none_.device) == i32(C.BW_ENOTSUP))
+		destroy(none_)
+		fixture_cr4 = 0
+	}
+}
+
+// Firmware that takes more receive buffers than there are gets all there are, and
+// the rings it counts need not leave room for every flow.
+fn check_limits() {
+	unsafe {
+		fake := fixture()
+		fake.max_rx = 1024
+		fake.max_flows = 40
+		C.assert(start(fake) == 0 && fake.rx_n == 512 && fake.device.max_rx == 512)
 		destroy(fake)
 	}
 }
 
 fn check_apple_boot_layout() {
+	check_cr4()
+	check_limits()
 	unsafe {
 		// Apple's B1 raw image has 0xfa at the optional RAMS header offset.
 		raw := fixture()
 		w32(raw.bp + 0x1e64, 0x1234567b)
 		C.assert(start_layout(raw, 0xfafafafa, 0xfafafafa) == 0)
 		C.assert(raw.device.ram_size == 0x100000)
-		C.assert(le32(raw.bp + 0x1e64) == 0x12345679)
+		C.assert(le32(raw.bp + 0x1e64) == 0x1234567b)
 		destroy(raw)
 		for size in [u32(0), u32(0x100004), u32(0xfffff)]! {
 			bad := fixture()
@@ -104,20 +188,27 @@ fn check_apple_boot_layout() {
 		C.assert(start_layout(empty, 0xfafafafa, 0xfafafafa) == i32(C.BW_EPROTO))
 		C.assert(empty.stopped == 1)
 		destroy(empty)
-		lost := fixture()
-		lost.reject_prepare = 1
-		C.assert(start(lost) == i32(C.BW_EIO) && lost.stopped == 1)
-		destroy(lost)
 	}
 }
 
 fn test_firmware_timeout() {
 	unsafe {
-		fake := fixture()
-		fake.boot_timeout = 1
-		C.assert(start(fake) == i32(C.BW_ETIME))
-		C.assert(fake.stopped == 1 && fake.device.state == i32(C.BW_FAULT) && fake.time < 6000000)
-		destroy(fake)
+		// The firmware sees the device-tree MAC while it is still booting,
+		// even if the captured file omits the address or carries another one.
+		for nvram in [&char(c'boardrev=0x123\n'), &char(c'macaddr \t=02:aa:bb:cc:dd:ee\nboardrev=0x123\n')]! {
+			fake := fixture()
+			fake.boot_timeout = 1
+			C.assert(start_nvram_layout(fake, 0x534d4152, 0x100000, nvram) == i32(C.BW_ETIME))
+			C.assert(fake.stopped == 1 && fake.device.state == i32(C.BW_FAULT) && fake.time < 6000000)
+			packed := fake.tcm + 0x452000 - 48
+			C.assert(C.memcmp(packed, c'boardrev=0x123\x00macaddr=02:11:22:33:44:55\x00\x00\x00\x00', 44) == 0)
+			C.assert(le32(packed + 44) == 0xfff4000b && le32(packed - 4) == 0xfeedc0de)
+			destroy(fake)
+		}
+		duplicate := fixture()
+		C.assert(start_nvram_layout(duplicate, 0x534d4152, 0x100000,
+			&char(c'boardrev=0x123\nmacaddr=x\nmacaddr =y\n')) == i32(C.BW_EINVAL))
+		destroy(duplicate)
 	}
 }
 

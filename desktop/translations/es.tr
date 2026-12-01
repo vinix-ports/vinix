@@ -970,6 +970,9 @@ Fecha y hora
 settings.category.display
 Pantalla
 -----
+settings.category.graphics
+Gráficos
+-----
 settings.category.keyboard
 Teclado
 -----
@@ -1055,7 +1058,7 @@ settings.display.built_in
 Pantalla integrada
 -----
 settings.display.dcp_required
-Aún falta la integración con el backend DCP.
+Pantalla integrada M1: activa Apple DCP al arrancar.
 -----
 settings.display.enlarge
 Amplía Ajustes para ver sus controles.
@@ -1073,7 +1076,7 @@ settings.display.error.permission
 Permiso denegado. Controlar el brillo requiere acceso de escritura.
 -----
 settings.display.error.unavailable
-El controlador de brillo no está disponible.
+El control de brillo no está disponible.
 -----
 settings.display.pending
 Solicitud de brillo pendiente en el controlador de pantalla.
@@ -1110,6 +1113,60 @@ No disponible
 -----
 settings.display.unknown
 Desconocido
+-----
+settings.graphics.heading
+Qué dibuja el escritorio
+-----
+settings.graphics.note
+El escritorio, las ventanas y el texto se dibujan con uno de estos.
+-----
+settings.graphics.automatic
+Automático
+-----
+settings.graphics.automatic_note
+La GPU si funciona; si no, la CPU
+-----
+settings.graphics.gfx
+Vinix gfx
+-----
+settings.graphics.gfx_note
+La API gráfica de Vinix en la GPU, sin Mesa
+-----
+settings.graphics.mesa
+Mesa (OpenGL ES)
+-----
+settings.graphics.mesa_note
+El controlador de Mesa, más memoria
+-----
+settings.graphics.software
+Software
+-----
+settings.graphics.software_note
+La CPU lo dibuja todo
+-----
+settings.graphics.restart_desktop
+Reinicia el escritorio para elegir esto.
+-----
+settings.graphics.unknown
+El escritorio no indicó con qué dibuja.
+-----
+settings.graphics.now
+Dibuja ahora
+-----
+settings.graphics.device
+Dispositivo
+-----
+settings.graphics.cpu
+CPU
+-----
+settings.graphics.mesa_restart
+Mesa dibujará al reiniciar el escritorio. Se cerrarán las ventanas.
+-----
+settings.graphics.restart
+Reiniciar escritorio
+-----
+settings.graphics.problem
+El modo elegido no está en uso:
 -----
 settings.keyboard.layout.french
 Francés
@@ -1226,7 +1283,7 @@ settings.wifi.enlarge
 Amplía Ajustes para ver sus controles.
 -----
 settings.wifi.error.disabled
-Activa el Wi-Fi antes de buscar redes.
+Activa el Wi-Fi primero.
 -----
 settings.wifi.error.invalid
 Respuesta no válida del controlador Wi-Fi.
@@ -1245,6 +1302,33 @@ Dispositivo Wi-Fi no disponible. Arranca con vinix.apple_wifi=1.
 -----
 settings.wifi.hidden_network
 <Red oculta>
+-----
+settings.wifi.join.button
+Conectar
+-----
+settings.wifi.join.cancel
+Cancelar
+-----
+settings.wifi.join.password
+Contraseña del Wi-Fi
+-----
+settings.wifi.join.password_hint
+Usa entre 8 y 63 caracteres ASCII imprimibles.
+-----
+settings.wifi.join.unavailable
+El Wi-Fi no está disponible para conectarse.
+-----
+settings.wifi.join.gone
+Esta red ya no está disponible. Busca de nuevo.
+-----
+settings.wifi.join.failed
+No se pudo conectar a esta red.
+-----
+settings.wifi.join.unsupported
+Este adaptador requiere una red protegida.
+-----
+settings.wifi.join.unsupported_short
+No compatible
 -----
 settings.wifi.list.driver_error
 El Wi-Fi se detuvo por un error del controlador; reinicia para reintentar.
@@ -1301,7 +1385,7 @@ settings.wifi.signal
 {0} dBm
 -----
 settings.wifi.state.authenticated
-Enlace Wi-Fi autenticado.
+Conectado al Wi-Fi.
 -----
 settings.wifi.state.connecting
 Conectando a una red Wi-Fi...
@@ -1907,6 +1991,12 @@ El APK de Android ha terminado.
 activity.column.cpu_time
 Tiempo CPU (s)
 -----
+activity.column.gpu
+% GPU
+-----
+activity.column.gpu_time
+Tiempo de GPU
+-----
 activity.column.ppid
 PID padre
 -----
@@ -2164,6 +2254,12 @@ Buscar nombre o PID
 -----
 activity.sort_by.cpu_time
 Ordenar por tiempo CPU
+-----
+activity.sort_by.gpu
+Ordenar por uso de GPU
+-----
+activity.sort_by.gpu_time
+Ordenar por tiempo de GPU
 -----
 activity.sort_by.ppid
 Ordenar por PID padre

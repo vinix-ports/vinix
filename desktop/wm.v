@@ -9,6 +9,8 @@
 // apart.
 module main
 
+import gfx
+
 import ui2
 
 // Action ids are structured so the handler can read them back without a
@@ -97,6 +99,8 @@ mut:
 	buttons         u32
 	pointer_present bool
 	pointer_capture int
+	// Buttons the captured app received a press for.
+	pointer_capture_buttons u32
 	shortcut_order  []int
 	pinned_apps     []int
 	shortcut_press  ShortcutPress
@@ -109,6 +113,8 @@ mut:
 
 	frames  int
 	running bool = true
+	// Settings wants the desktop to start again (settings_graphics.v).
+	restart_requested bool
 	// What to do once the loop has ended and the session has been torn down.
 	// Only init may set anything but keep_running; reload_desktop returns to the
 	// supervisor without asking the kernel to power-cycle the machine.
@@ -237,6 +243,9 @@ mut:
 	wallpaper_logo_pixels []u32
 	wallpaper_width       int
 	wallpaper_height      int
+	// A photograph a GPU draws: its pixels, in the memory of that device.
+	wallpaper_texture    &gfx.Texture = unsafe { nil }
+	wallpaper_generation int
 	wallpaper_valid       bool
 
 	tz_offset_seconds i64
@@ -374,13 +383,17 @@ fn (mut d Desktop) remember_restore_frame(index int) {
 
 fn (mut d Desktop) restore_window(id int) {
 	index := d.window_index(id) or { return }
+	d.restore_window_frame(index)
+	d.raise(id)
+}
+
+fn (mut d Desktop) restore_window_frame(index int) {
 	d.windows[index].x = d.windows[index].restore_x
 	d.windows[index].y = d.windows[index].restore_y
 	d.windows[index].width = d.windows[index].restore_width
 	d.windows[index].height = d.windows[index].restore_height
 	d.windows[index].maximized = false
 	d.windows[index].snap = .none_
-	d.raise(id)
 }
 
 fn (mut d Desktop) maximize(id int) {
@@ -388,6 +401,11 @@ fn (mut d Desktop) maximize(id int) {
 	if d.windows[index].maximized {
 		return
 	}
+	d.maximize_window_frame(index)
+	d.raise(id)
+}
+
+fn (mut d Desktop) maximize_window_frame(index int) {
 	// A snapped window already remembers the normal frame it should return to.
 	if d.windows[index].snap == .none_ {
 		d.remember_restore_frame(index)
@@ -399,7 +417,6 @@ fn (mut d Desktop) maximize(id int) {
 	d.windows[index].height = area.h
 	d.windows[index].maximized = true
 	d.windows[index].snap = .none_
-	d.raise(id)
 }
 
 fn (mut d Desktop) toggle_maximize(id int) {
@@ -894,31 +911,47 @@ fn (mut d Desktop) window_contents(window_index int, body_width int, body_height
 	return root.box.bg, root.children
 }
 
-// launch starts a native app process or queues an external application for the main
-// loop to run after releasing the physical display and input devices.
-fn (mut d Desktop) launch(factory AppFactory) {
-	d.launch_with_timeout(factory, app_response_timeout_ms)
+// launch opens or activates an app window and returns its id. An external app
+// is queued for the main loop and returns 0, as does a failed launch.
+fn (mut d Desktop) launch(factory AppFactory) int {
+	return d.launch_with_timeout(factory, app_response_timeout_ms)
 }
 
 // launch_with_timeout keeps normal interactive launches responsive while
 // allowing the boot path to tolerate cold persistent storage.
-fn (mut d Desktop) launch_with_timeout(factory AppFactory, timeout_ms int) {
+fn (mut d Desktop) launch_with_timeout(factory AppFactory, timeout_ms int) int {
 	factory_index := shortcut_app_index_named(factory.process_name)
+	if factory.single_instance && factory_index >= 0 {
+		id := d.taskbar_window_for_app(factory_index)
+		if id != 0 {
+			d.activate(id)
+			d.record_recent_program_in(d.home, factory_index)
+			return id
+		}
+	}
 	if factory.exclusive_command != '' {
 		d.pending_external = factory.exclusive_command
 		d.pending_external_title = factory.title
 		d.pending_external_icon = factory.icon
 		d.record_recent_program_in(d.home, factory_index)
 		d.dirty = true
-		return
+		return 0
+	}
+	if factory.framebuffer_client {
+		if desktop_start_framebuffer_client(factory.process_name) {
+			d.record_recent_program_in(d.home, factory_index)
+		} else {
+			eprintln('vinix-desktop: cannot start ${factory.title}')
+		}
+		return 0
 	}
 	if (factory.open == unsafe { nil } && !factory.standalone) || factory.process_name == '' {
 		eprintln('vinix-desktop: ${factory.title} has no launcher')
-		return
+		return 0
 	}
 	if factory.install_package != '' && !native_app_installed(factory) {
 		d.show_app_not_installed(factory)
-		return
+		return 0
 	}
 	// The process and everything it starts can report taskbar progress
 	// through this file; see taskbar_status.v.
@@ -939,7 +972,7 @@ fn (mut d Desktop) launch_with_timeout(factory AppFactory, timeout_ms int) {
 			d.windows[index].icon = factory.icon
 			d.clamp_to_screen(index)
 		}
-		return
+		return 0
 	}
 	d.pending_status_path = ''
 	d.record_recent_program_in(d.home, factory_index)
@@ -958,7 +991,7 @@ fn (mut d Desktop) launch_with_timeout(factory AppFactory, timeout_ms int) {
 	x := if factory.launch_top_right { d.canvas.width - factory.width - 24 } else { 120 + step }
 	y := if factory.launch_top_right { 24 } else { 60 + step }
 	id := d.spawn(factory.title, .app, x, y, factory.width, factory.height)
-	index := d.window_index(id) or { return }
+	index := d.window_index(id) or { return 0 }
 	d.windows[index].app_index = d.apps.len - 1
 	d.windows[index].factory_index = factory_index
 	d.windows[index].status_path = status_path
@@ -969,6 +1002,7 @@ fn (mut d Desktop) launch_with_timeout(factory AppFactory, timeout_ms int) {
 	}
 	d.clamp_to_screen(index)
 	eprintln('vinix-desktop: opened ${factory.title}')
+	return id
 }
 
 // external_finished restores the native desktop after an exclusive program.
@@ -1252,9 +1286,14 @@ fn (mut d Desktop) launch_titled_at_startup(title string) {
 }
 
 fn (mut d Desktop) launch_index(index int) {
+	d.launch_index_window(index)
+}
+
+fn (mut d Desktop) launch_index_window(index int) int {
 	if index >= 0 && index < available_apps.len {
-		d.launch(available_apps[index])
+		return d.launch(available_apps[index])
 	}
+	return 0
 }
 
 // forward_to_app hands an action the desktop does not recognise to the
@@ -1308,48 +1347,79 @@ fn (mut d Desktop) forward_pointer_to_app(x int, y int, phase AppPointerPhase, b
 	return d.forward_pointer_to_window(x, y, phase, button, scroll) >= 0
 }
 
-// forward_pointer_to_window delivers a pointer event to the application under
-// it and returns the index of that application's window, or -1 when no
-// application took it.
+fn app_pointer_button_mask(button AppPointerButton) u32 {
+	return match button {
+		.left { button_left }
+		.right { button_right }
+		.middle { button_middle }
+		.back { button_back }
+		.no_button { u32(0) }
+	}
+}
+
+// forward_pointer_to_window routes to the captured window or the topmost
+// visible window under the pointer. It returns -1 if no application took it.
 fn (mut d Desktop) forward_pointer_to_window(x int, y int, phase AppPointerPhase, button AppPointerButton, scroll int) int {
+	capture := d.pointer_capture
+	flag := app_pointer_button_mask(button)
 	mut selected := -1
-	if d.pointer_capture != 0 {
-		selected = d.window_index(d.pointer_capture) or { -1 }
+	if phase == .up {
+		if capture == 0 || d.pointer_capture_buttons & flag == 0 {
+			return -1
+		}
+		// Several buttons can be released in one device packet. Each release
+		// still belongs to the same window, even when the current level is zero.
+		d.pointer_capture_buttons &= ~flag
+		if d.pointer_capture_buttons == 0 {
+			d.pointer_capture = 0
+		}
+	}
+	if capture != 0 {
+		selected = d.window_index(capture) or { -1 }
 	} else {
+		// A press owned by the desktop or ignored by an app cannot turn into
+		// an app drag when the pointer reaches another window.
+		if phase == .move && d.buttons != 0 {
+			return -1
+		}
 		for i := d.windows.len - 1; i >= 0; i-- {
 			window := &d.windows[i]
-			border := d.window_border(window)
-			body_top := window.y + d.window_title_height(window)
 			if window.workspace == d.current_workspace && !window.minimized
-				&& window.app_index >= 0 && x >= window.x + border
-				&& x < window.x + window.width - border && y >= body_top
-				&& y < window.y + window.height - border {
+				&& x >= window.x && x < window.x + window.width
+				&& y >= window.y && y < window.y + window.height {
 				selected = i
 				break
 			}
 		}
 	}
-	if selected < 0 || selected >= d.windows.len {
-		if phase == .up {
-			d.pointer_capture = 0
-		}
+	if selected < 0 {
 		return -1
 	}
 	window := &d.windows[selected]
 	if window.app_index < 0 || window.app_index >= d.apps.len {
 		return -1
 	}
+	border := d.window_border(window)
+	title_height := d.window_title_height(window)
+	body_width := window.width - 2 * border
+	body_height := window.height - title_height - border
+	mut local_x := x - window.x - border
+	mut local_y := y - window.y - title_height
+	if capture == 0 && (local_x < 0 || local_y < 0 || local_x >= body_width || local_y >= body_height) {
+		return -1
+	}
+	if phase == .down {
+		action, world := d.hit_action_world(x, y)
+		if world == .desktop && action != window.id_body && desktop_owns(action) {
+			return -1
+		}
+	}
 	mut app := d.apps[window.app_index]
 	if mut app is PointerApp {
-		if !app.pointer_input_enabled() {
+		if !app.pointer_input_enabled() || body_width <= 0 || body_height <= 0 {
 			return -1
 		}
 		window_id := window.id
-		border := d.window_border(window)
-		body_width := window.width - 2 * border
-		body_height := window.height - d.window_title_height(window) - border
-		mut local_x := x - window.x - border
-		mut local_y := y - window.y - d.window_title_height(window)
 		if local_x < 0 {
 			local_x = 0
 		}
@@ -1365,14 +1435,12 @@ fn (mut d Desktop) forward_pointer_to_window(x int, y int, phase AppPointerPhase
 		app.pointer_event(phase, button, scroll, local_x, local_y, body_width, body_height)
 		if phase == .down {
 			d.pointer_capture = window_id
+			d.pointer_capture_buttons = if capture == 0 { flag } else { d.pointer_capture_buttons | flag }
 			// A foreign surface has no ui2 action id to focus through the
 			// ordinary click path. Treat its content like any other window:
 			// clicking it raises the native frame and gives its keyboard bridge
 			// focus for shortcuts and typing.
 			d.raise(window_id)
-		} else if phase == .up
-			&& d.buttons & (button_left | button_right | button_middle | button_back) == 0 {
-			d.pointer_capture = 0
 		}
 		return selected
 	}
@@ -2616,8 +2684,8 @@ fn (mut d Desktop) on_pointer_down(x int, y int) {
 	}
 
 	if d.start_menu_open {
-		d.start_menu_pointer = true
 		if world == .desktop && action.starts_with('start.') {
+			d.start_menu_pointer = true
 			d.handle_start_action(action)
 			return
 		}

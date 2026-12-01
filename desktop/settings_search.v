@@ -13,7 +13,7 @@ struct SettingsSearchEntry {
 const settings_search_limit = 128
 // Room for every entry below to match at once: SettingsApp keeps the indices
 // of its results inline. An entry added here needs one more.
-const settings_search_capacity = 49
+const settings_search_capacity = 50
 const settings_search_entries = [
 	SettingsSearchEntry{.taskbar, 'settings.appearance.overview', [
 		'desktop.overview.title', '', '', '', '', '',
@@ -129,8 +129,8 @@ const settings_search_entries = [
 		'settings.wifi.scan_button',
 		'settings.wifi.refresh_button',
 		'settings.wifi.read_only',
-		'',
-		'',
+		'settings.wifi.join.button',
+		'settings.wifi.join.password',
 		'',
 	]!},
 	SettingsSearchEntry{.display, 'settings.display.brightness', [
@@ -140,6 +140,14 @@ const settings_search_entries = [
 		'settings.display.requested_nits',
 		'settings.display.actual_nits',
 		'settings.display.refresh',
+	]!},
+	SettingsSearchEntry{.graphics, 'settings.graphics.heading', [
+		'settings.graphics.note',
+		'settings.graphics.gfx',
+		'settings.graphics.mesa',
+		'settings.graphics.software',
+		'settings.graphics.device',
+		'settings.graphics.automatic',
 	]!},
 	SettingsSearchEntry{.display, 'settings.display.scale', [
 		'',
@@ -314,7 +322,7 @@ const settings_category_actions = ['settings.category.0', 'settings.category.1',
 	'settings.category.11','settings.category.12','settings.category.13','settings.category.14',
 	'settings.category.15','settings.category.16','settings.category.17','settings.category.18',
 	'settings.category.19','settings.category.20','settings.category.21','settings.category.22','settings.category.23',
-	'settings.category.24', 'settings.category.25']!
+	'settings.category.24', 'settings.category.25', 'settings.category.26']!
 const settings_search_actions = ['settings.search.result.0', 'settings.search.result.1',
 	'settings.search.result.2', 'settings.search.result.3', 'settings.search.result.4',
 	'settings.search.result.5', 'settings.search.result.6', 'settings.search.result.7',
@@ -388,6 +396,7 @@ fn (mut a SettingsApp) clear_search() {
 
 fn (mut a SettingsApp) choose_category(category SettingsCategory) {
 	a.clear_search()
+	a.clear_wifi_prompt()
 	a.category = category
 	a.category_reveal = true
 	if category.service_name().len > 0 { a.refresh_session_settings(true) }
@@ -431,6 +440,7 @@ fn (mut a SettingsApp) handle_search(event_id string) bool {
 	if a.search_language != desktop_language { a.refilter_search() }
 	match event_id {
 		'settings.search.field' {
+			a.clear_wifi_prompt()
 			a.search_focused = true
 			a.search_select_all = false
 			a.search_pending_len = 0
@@ -463,6 +473,10 @@ fn (mut a SettingsApp) handle_search(event_id string) bool {
 }
 
 fn (mut a SettingsApp) paste_input(text string) {
+	if a.wifi_target_name.len > 0 {
+		a.wifi_password_input(text)
+		return
+	}
 	if !a.search_focused { return }
 	if a.search.cap == 0 {
 		a.search = []u8{cap: settings_search_limit}
@@ -484,6 +498,7 @@ fn (mut a SettingsApp) search_move(direction int) {
 }
 
 fn (mut a SettingsApp) key_input(input string) {
+	if a.wifi_password_key(input) { return }
 	if a.session_settings_key(input) { return }
 	if a.search_language != desktop_language { a.refilter_search() }
 	mut at := 0
@@ -579,10 +594,18 @@ fn (mut a SettingsApp) expire_search_escape(now u64) bool {
 }
 
 fn (mut a SettingsApp) poll() bool {
+	if a.wifi_job != unsafe { nil } || (a.category == .wifi && !a.searching()) {
+		if a.poll_wifi(desktop_monotonic_ms()) { return true }
+	}
 	if a.category.service_name().len > 0 { return a.refresh_session_settings(false) }
 	return a.expire_search_escape(desktop_monotonic_ms())
 }
 
 fn (a &SettingsApp) next_poll_ms() u64 {
-	return if a.search_escape_len > 0 { u64(100) } else { u64(2000) }
+	return match true {
+		a.search_escape_len > 0 { u64(100) }
+		a.wifi_job != unsafe { nil } { u64(250) }
+		a.category == .wifi && !a.searching() { u64(1000) }
+		else { u64(2000) }
+	}
 }
