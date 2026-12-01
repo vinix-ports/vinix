@@ -484,7 +484,7 @@ qemu_arm64() {
         fi
         install_timeout "$name"
         run_qemu_boot "$name" "$qemu_bin" "${accel[@]}" \
-            -machine virt -m 4096 -smp 4 \
+            -machine virt,gic-version=3 -m 4096 -smp 4 \
             -drive "if=pflash,format=raw,readonly=on,file=$code" \
             -drive "if=pflash,format=raw,file=$vars" \
             ${storage[@]+"${storage[@]}"} \
