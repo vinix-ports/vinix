@@ -8,6 +8,7 @@
 #include <spawn.h>
 
 #include <signal.h>
+typedef sigset_t vinix_probe_sigset_t;
 #ifdef __APPLE__
 #include <stdint.h>
 #include <mach/machine.h>

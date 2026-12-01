@@ -1,5 +1,14 @@
 # Remaining Python retirement review
 
+The tracked first-party Python files listed below have been retired. The
+standalone V entry points are `tests/ext2-xattr/run`, `tests/ios/run`,
+`tests/kernel-gaps/run-native`, `tests/linuxkpi/compile-v-fixture` and
+`tests/realtime/run-vm`. The PSP asset fetchers keep their original names
+without the `.py` suffix. Android and package-store workflows use their
+native entry points. The review below records the October 13 snapshot.
+
+## October 13 review
+
 The complete retirement is prepared on `codex/python-zero-b59d1939`, with source
 commit `66332acaf0e48b281e839b6f1643f01b3e36bff5` and inventory commit
 `3779ab44f59b72dcc68488b491fe516ae36ad802`. That isolated snapshot has no

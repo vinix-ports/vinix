@@ -57,6 +57,5 @@ build-support/run-v-tool.sh tests/native-ios-run/qualify.v \
   /path/to/pinned/v /fresh/evidence arm # also x86 or san
 ```
 
-The separately staged `tests/ios/run.py`, `_native.py` and `ioscontroller` object
-bridge belong to another active session and remain intact. This standalone
-controller adds no Python-file retirement credit until that bridge closes.
+The standalone controller is the entry point for iOS guest tests. The
+`ioscontroller` object binding sources document the earlier migration.

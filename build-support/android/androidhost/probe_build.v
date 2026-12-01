@@ -25,6 +25,9 @@ struct C.posix_spawnattr_t {}
 @[typedef]
 struct C.posix_spawn_file_actions_t {}
 
+@[typedef]
+struct C.vinix_probe_sigset_t {}
+
 fn C.waitpid(i32, &i32, i32) i32
 fn C.WIFEXITED(i32) i32
 fn C.WEXITSTATUS(i32) i32
@@ -139,24 +142,14 @@ fn probe_command_output_preferred(arguments []string, capture bool, host_arch st
 		return FileError{ message: os.get_error_msg(attribute_status), number: attribute_status }
 	}
 	defer { C.posix_spawnattr_destroy(&attributes) }
-	// CPython restores the signals it ignores in the interpreter before exec.
-	$if darwin {
-		mut defaults := u32(0)
-		C.sigemptyset(&defaults)
-		C.sigaddset(&defaults, C.SIGPIPE)
-		if C.VINIX_PROBE_SIGXFZ != 0 { C.sigaddset(&defaults, C.VINIX_PROBE_SIGXFZ) }
-		if C.VINIX_PROBE_SIGXFSZ != 0 { C.sigaddset(&defaults, C.VINIX_PROBE_SIGXFSZ) }
-		status := C.posix_spawnattr_setsigdefault(&attributes, &defaults)
-		if status != 0 { return FileError{ message: os.get_error_msg(status), number: status } }
-	} $else {
-		mut defaults := C.sigset_t{}
-		C.sigemptyset(&defaults)
-		C.sigaddset(&defaults, C.SIGPIPE)
-		if C.VINIX_PROBE_SIGXFZ != 0 { C.sigaddset(&defaults, C.VINIX_PROBE_SIGXFZ) }
-		if C.VINIX_PROBE_SIGXFSZ != 0 { C.sigaddset(&defaults, C.VINIX_PROBE_SIGXFSZ) }
-		status := C.posix_spawnattr_setsigdefault(&attributes, &defaults)
-		if status != 0 { return FileError{ message: os.get_error_msg(status), number: status } }
-	}
+	// Reset inherited ignores before exec, including any from older callers.
+	mut defaults := C.vinix_probe_sigset_t{}
+	C.sigemptyset(voidptr(&defaults))
+	C.sigaddset(voidptr(&defaults), C.SIGPIPE)
+	if C.VINIX_PROBE_SIGXFZ != 0 { C.sigaddset(voidptr(&defaults), C.VINIX_PROBE_SIGXFZ) }
+	if C.VINIX_PROBE_SIGXFSZ != 0 { C.sigaddset(voidptr(&defaults), C.VINIX_PROBE_SIGXFSZ) }
+	default_status := C.posix_spawnattr_setsigdefault(&attributes, &defaults)
+	if default_status != 0 { return FileError{ message: os.get_error_msg(default_status), number: default_status } }
 	flags_status := C.posix_spawnattr_setflags(&attributes, i16(C.POSIX_SPAWN_SETSIGDEF))
 	if flags_status != 0 {
 		return FileError{ message: os.get_error_msg(flags_status), number: flags_status }

@@ -35,6 +35,4 @@ Controls cover C and prebuilt workflows, both integrated ACL layouts, explicit
 V-fixture build failures, missing attributes/reboot, early exit, timeout and
 signals. They establish no new kernel/guest retained-allocation result.
 
-The concurrently edited `tests/ext2-xattr/run.py` and its kernel-gap imports are
-preserved. This new maintained command executes no Python; Python-file retirement
-is pending the remaining legacy caller closure.
+Use `tests/ext2-xattr/run` for the maintained guest controller.
