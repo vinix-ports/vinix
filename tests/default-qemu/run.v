@@ -77,7 +77,8 @@ fn changed_region(a screenshotcore.Image, b screenshotcore.Image, x int, y int, 
 }
 
 fn (mut t Test) desktop() ! {
-	t.expect('Vinix: starting the desktop', 180)!
+	// QEMU's unaccelerated BIOS must read the entire release initramfs before the kernel inflates it.
+	t.expect('Vinix: starting the desktop', 900)!
 	deadline := time.sys_mono_now() + 120 * time.second
 	for {
 		time.sleep(time.second)
