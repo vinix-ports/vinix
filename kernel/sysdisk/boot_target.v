@@ -2,6 +2,7 @@
 module sysdisk
 
 import block.partition
+import devcore
 import fs
 import lib
 import limine
@@ -27,6 +28,12 @@ fn remember_boot_target(disk &fs.VFSNode, extent layout.Extent) {
 	text.add(esp.name)
 	text.add_byte(` `)
 	text.add_unsigned(backend.stat.rdev)
+	if slot := devcore.boot_option('vinix.boot_slot=') {
+		if slot == 'a' || slot == 'b' {
+			text.add_byte(` `)
+			text.add(slot)
+		}
+	}
 	text.add_byte(`\n`)
 	installed_boot_target = lib.finish_text(text)
 }

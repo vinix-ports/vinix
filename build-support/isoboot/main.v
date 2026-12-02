@@ -4,6 +4,7 @@ module main
 import os
 import compress.gzip
 import disklayout
+import bootslots
 
 fn main() {
 	if os.args.len != 6 {
@@ -26,7 +27,7 @@ fn build(root string, efi string, limine string, bios_sys string, extra string) 
 	boot := os.join_path(root, 'boot')
 	args := if extra == '' { '' } else { ' ${extra}' }
 	options := '    protocol: limine\n    kernel_path: boot():/boot/vinix\n    resolution: 1024x768x32\n    kaslr: no\n'
-	os.write_file(config, 'timeout: 0\nverbose: yes\n\n/Vinix\n${options}    cmdline: vinix.disk=installed${args}\n')!
+	os.write_file(config, bootslots.initial_config(args))!
 
 	seed_gpt(disk)!
 	esp := '${disk}@@${disklayout.esp_start * disklayout.sector_bytes}'
@@ -34,7 +35,14 @@ fn build(root string, efi string, limine string, bios_sys string, extra string) 
 	run(['mformat', '-i', esp, '-F', '-T', sectors.str(), '::'])!
 	run(['mmd', '-i', esp, '::/EFI', '::/EFI/BOOT', '::/boot'])!
 	run(['mcopy', '-i', esp, efi, '::/EFI/BOOT/${os.file_name(efi)}'])!
-	run(['mcopy', '-i', esp, os.join_path(boot, 'vinix'), '::/boot/vinix'])!
+	active := os.join_path(stage, 'vinix-a')
+	reserve := os.join_path(stage, 'vinix-b')
+	os.cp(os.join_path(boot, 'vinix'), active)!
+	pad_slot(active)!
+	mut inactive := os.create(reserve)!
+	inactive.close()
+	pad_slot(reserve)!
+	run(['mcopy', '-i', esp, active, reserve, '::/boot/'])!
 	run(['mcopy', '-i', esp, config, '::/limine.conf'])!
 	if limine != '' {
 		run(['mcopy', '-i', esp, bios_sys, '::/limine-bios.sys'])!
@@ -65,6 +73,20 @@ fn build(root string, efi string, limine string, bios_sys string, extra string) 
 		'/Install Vinix in a Btrfs subvolume (UEFI)\n    comment: Use Vinix Boot and a Vinix Btrfs partition with a prepared @vinix subvolume.\n' +
 		'${live}${install}    cmdline: vinix.disk=install-btrfs${args}\n\n' +
 		'/Boot or update a legacy Vinix disk\n${live}    cmdline: vinix.disk=legacy${args}\n')!
+}
+
+fn pad_slot(path string) ! {
+	length := os.file_size(path)
+	if length > bootslots.slot_bytes {
+		return error('kernel needs ${length} bytes but an installed slot holds ${bootslots.slot_bytes}')
+	}
+	if length == bootslots.slot_bytes {
+		return
+	}
+	mut file := os.open_file(path, 'r+')!
+	defer { file.close() }
+	file.seek(bootslots.slot_bytes - 1, .start)!
+	file.write([u8(0)])!
 }
 
 fn run(args []string) ! {

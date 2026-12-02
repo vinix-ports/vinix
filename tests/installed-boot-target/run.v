@@ -47,8 +47,10 @@ fn make_installer(repo string, arch string, kernel string, packages string, stat
 		'    module_path: boot():/boot/install-disk.gz\n    module_cmdline: vinix-install-disk\n' +
 		'    cmdline: vinix.disk=install\n')!
 	installer := os.join_path(state, 'installer.iso')
-	run(['xorriso', '-indev', iso, '-outdev', installer, '-boot_image', 'any', 'replay', '-map',
-		config, '/boot/limine.conf'])!
+	// Replaying a hybrid ISO can warn about its MBR partition proposal. The
+	// fixture boots through El Torito, and checks the installed GPT separately.
+	run(['xorriso', '-return_with', 'FAILURE', '32', '-indev', iso, '-outdev', installer, '-boot_image',
+		'any', 'replay', '-map', config, '/boot/limine.conf'])!
 	return installer
 }
 
@@ -107,7 +109,8 @@ fn check(repo string, arch string, kernel string, packages string, state string)
 	for mode in if arch == 'aarch64' { ['uefi'] } else { ['bios', 'uefi'] } {
 		serial := boot(arch, mode, state, disk, '', mode)!
 		prefix := '${mode} ${device} '
-		number := serial.all_after(prefix).all_before('\n').trim_space()
+		fields := serial.all_after(prefix).all_before('\n').fields()
+		number := fields[0] or { '' }
 		if !serial.contains(prefix) || (strconv.parse_uint(number, 10, 64) or { 0 }) == 0
 			|| !serial.contains('BOOT-RDEV=${number}') {
 			return error('expected the boot partition and its device number; see ${mode}.log')
