@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
-// Boot as /sbin/init with the built client at /usr/bin/vinix-airdrop.
+// Run in a Vinix guest with the client at /usr/bin/vinix-airdrop.
 module main
 
 import encoding.binary
@@ -12,13 +12,18 @@ fn C.reboot(i32) i32
 fn C.waitpid(i32, &i32, i32) i32
 
 fn main() {
+	mut status := 0
 	smoke() or {
 		eprintln('AIRDROP-UI FAIL ${err.msg()}')
-		C.reboot(C.RB_POWER_OFF)
-		exit(1)
+		status = 1
 	}
-	println('AIRDROP-UI PASS')
-	C.reboot(C.RB_POWER_OFF)
+	if status == 0 {
+		println('AIRDROP-UI PASS')
+	}
+	if os.getpid() == 1 {
+		C.reboot(C.RB_POWER_OFF)
+	}
+	exit(status)
 }
 
 struct Client {
