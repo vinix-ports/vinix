@@ -9,7 +9,7 @@ fn C.dup2(int, int) int
 fn checked(command []string) !string {
 	result := os.exec(command)
 	if result.exit_code != 0 {
-		return error('${command}: ${result.output}')
+		return error('${command} exited with status ${result.exit_code}: ${result.output}')
 	}
 	return result.output
 }
@@ -171,14 +171,16 @@ fn smoke() ! {
 	identity := '${work}/identity'
 	checked(['/usr/bin/ssh-keygen', '-q', '-t', 'ed25519', '-N', '', '-f', identity])!
 	checked(['/usr/bin/ssh-keygen', '-A'])!
-	checked(['/usr/sbin/sshd', '-t'])!
-	config := checked(['/usr/sbin/sshd', '-T'])!.split_into_lines()
+	checked(['/usr/sbin/sshd', '-t', '-e'])!
+	config := checked(['/usr/sbin/sshd', '-T', '-e'])!.to_lower().split_into_lines()
 	for setting in ['usepam yes', 'pamservicename vinix-sshd',
-		'passwordauthentication no', 'kbdinteractiveauthentication no',
-		'permitrootlogin without-password'] {
+		'passwordauthentication no', 'kbdinteractiveauthentication no'] {
 		if setting !in config {
 			return error('missing effective sshd setting: ${setting}')
 		}
+	}
+	if 'permitrootlogin prohibit-password' !in config && 'permitrootlogin without-password' !in config {
+		return error('effective sshd settings must prohibit root password login')
 	}
 	mut daemon := os.new_process('/usr/sbin/sshd')
 	daemon.set_args(['-D', '-e', '-4', '-p', '2222', '-o', 'ListenAddress=127.0.0.1', '-o',
