@@ -6,6 +6,11 @@ import strconv
 
 const target_file = '/sys/firmware/vinix/boot_partition'
 
+struct Upgrade {
+	updater string
+	kernel  string
+}
+
 fn run(args []string) ! {
 	result := os.exec(args)
 	if result.exit_code != 0 {
@@ -13,7 +18,7 @@ fn run(args []string) ! {
 	}
 }
 
-fn make_root(root string, packages string, arch string, device string) ! {
+fn make_root(root string, packages string, arch string, device string, upgrade Upgrade) ! {
 	for dir in ['bin', 'dev', 'etc', 'proc', 'run', 'sbin', 'tmp'] {
 		os.mkdir_all(os.join_path(root, dir))!
 	}
@@ -22,14 +27,24 @@ fn make_root(root string, packages string, arch string, device string) ! {
 	os.symlink('busybox', os.join_path(root, 'bin/sh'))!
 	os.symlink('/bin/busybox', os.join_path(root, 'sbin/init'))!
 	console := if arch == 'aarch64' { 'console' } else { 'com1' }
+	mut updater := ''
+	if upgrade.updater != '' {
+		os.mkdir_all(os.join_path(root, 'usr/libexec'))!
+		os.mkdir_all(os.join_path(root, 'usr/lib/vinix/boot'))!
+		command := 'usr/libexec/vinix-boot-update'
+		os.cp(upgrade.updater, os.join_path(root, command))!
+		os.chmod(os.join_path(root, command), 0o755)!
+		os.cp(upgrade.kernel, os.join_path(root, 'usr/lib/vinix/boot/vinix'))!
+		updater = '${console}::sysinit:/${command}\n'
+	}
 	os.write_file(os.join_path(root, 'etc/inittab'), '${console}::sysinit:/bin/busybox cat ${target_file}\n' +
 		'${console}::sysinit:/bin/busybox stat -c BOOT-RDEV=%t:%T ${device}\n' +
-		'${console}::sysinit:/bin/busybox poweroff -f\n')!
+		updater + '${console}::sysinit:/bin/busybox poweroff -f\n')!
 }
 
-fn make_installer(repo string, arch string, kernel string, packages string, state string, device string) !string {
+fn make_installer(repo string, arch string, kernel string, packages string, state string, device string, upgrade Upgrade) !string {
 	root := os.join_path(state, 'root')
-	make_root(root, packages, arch, device)!
+	make_root(root, packages, arch, device, upgrade)!
 	initramfs := os.join_path(state, 'initramfs.tar')
 	run(['tar', '--format=ustar', '--owner=0', '--group=0', '-cf', initramfs, '-C', root, '.'])!
 	iso := os.join_path(state, 'base.iso')
@@ -93,13 +108,62 @@ fn boot(arch string, firmware string, state string, disk string, iso string, lab
 	return os.read_file(log)!
 }
 
-fn check(repo string, arch string, kernel string, packages string, state string) ! {
+fn check_identity(serial string, mode string, device string, slot string) ! {
+	prefix := '${mode} ${device} '
+	fields := serial.all_after(prefix).all_before('\n').trim_space().fields()
+	number := strconv.parse_uint(fields[0] or { '' }, 10, 64) or { 0 }
+	// Linux's dev_t encoding, as printed by BusyBox stat's two formats.
+	major := ((number >> 8) & 0xfff) | ((number >> 32) & 0xfffff000)
+	minor := (number & 0xff) | ((number >> 12) & 0xffffff00)
+	if !serial.contains(prefix) || number == 0 || (fields[1] or { '' }) != slot
+		|| !serial.contains('BOOT-RDEV=${major:x}:${minor:x}') {
+		return error('expected ${mode} boot from slot ${slot} on ${device}')
+	}
+	println('${mode} slot ${slot} on ${device} rdev ${number}')
+}
+
+fn copy_esp(esp string, relative string, dest string) ! {
+	run(['mcopy', '-i', esp, '::/${relative}', dest])!
+}
+
+fn inspect_upgrade(esp string, arch string, packages string, state string, original string, upgrade Upgrade) ! {
+	for slot, kernel in {
+		'a': original
+		'b': upgrade.kernel
+	} {
+		dest := os.join_path(state, 'slot-${slot}')
+		copy_esp(esp, 'boot/vinix-${slot}', dest)!
+		expected := os.read_bytes(kernel)!
+		actual := os.read_bytes(dest)!
+		if actual.len < expected.len || actual[..expected.len] != expected
+			|| actual[expected.len..].any(it != 0) {
+			return error('boot slot ${slot} differs from its kernel')
+		}
+	}
+	efi := if arch == 'aarch64' { 'BOOTAA64.EFI' } else { 'BOOTX64.EFI' }
+	mut loaders := {
+		'EFI/BOOT/${efi}': efi
+	}
+	if arch == 'x86_64' {
+		loaders['limine-bios.sys'] = 'limine-bios.sys'
+	}
+	for relative, name in loaders {
+		dest := os.join_path(state, name)
+		copy_esp(esp, relative, dest)!
+		if os.read_bytes(dest)! != os.read_bytes(os.join_path(packages, 'usr/lib/vinix/boot/limine',
+			name))! {
+			return error('installed bootloader ${name} differs from its package')
+		}
+	}
+}
+
+fn check(repo string, arch string, kernel string, packages string, state string, upgrade Upgrade) ! {
 	if arch !in ['x86_64', 'aarch64'] {
 		return error('architecture must be x86_64 or aarch64')
 	}
 	os.mkdir(state)!
 	device := if arch == 'aarch64' { '/dev/vda-1' } else { '/dev/sd0-1' }
-	iso := make_installer(repo, arch, kernel, packages, state, device)!
+	iso := make_installer(repo, arch, kernel, packages, state, device, upgrade)!
 	disk := os.join_path(state, 'disk.img')
 	run(['truncate', '-s', '4G', disk])!
 	firmware := if arch == 'aarch64' { 'uefi' } else { 'bios' }
@@ -109,29 +173,48 @@ fn check(repo string, arch string, kernel string, packages string, state string)
 	}
 	run([os.join_path(repo, 'build-support/run-v-tool.sh'), os.join_path(repo,
 		'build-support/isoboot/check.v'), disk])!
+	// The ISO installer puts the EFI partition at LBA 4096.
+	esp := '${disk}@@${4096 * 512}'
+	slot := if upgrade.updater != '' { 'b' } else { 'a' }
+	if upgrade.updater != '' {
+		first := boot(arch, firmware, state, disk, '', 'first-installed')!
+		check_identity(first, firmware, device, 'a')!
+		if !first.contains('Installed the new Vinix kernel.') {
+			return error('updater did not activate a new kernel; see first-installed.log')
+		}
+		inspect_upgrade(esp, arch, packages, state, kernel, upgrade)!
+	}
 	for mode in if arch == 'aarch64' { ['uefi'] } else { ['bios', 'uefi'] } {
 		serial := boot(arch, mode, state, disk, '', mode)!
-		prefix := '${mode} ${device} '
-		fields := serial.all_after(prefix).all_before('\n').fields()
-		number := strconv.parse_uint(fields[0] or { '' }, 10, 64) or { 0 }
-		// Linux's dev_t encoding, as printed by BusyBox stat's two formats.
-		major := ((number >> 8) & 0xfff) | ((number >> 32) & 0xfffff000)
-		minor := (number & 0xff) | ((number >> 12) & 0xffffff00)
-		if !serial.contains(prefix) || number == 0 || (fields[1] or { '' }) != 'a'
-			|| !serial.contains('BOOT-RDEV=${major:x}:${minor:x}') {
-			return error('expected the boot partition and its device number; see ${mode}.log')
+		check_identity(serial, mode, device, slot) or { return error('${err}; see ${mode}.log') }
+	}
+	if upgrade.updater != '' {
+		// Select the retained entry in this disposable disk, then boot it.
+		config := os.join_path(state, 'fallback.conf')
+		copy_esp(esp, 'limine.conf', config)!
+		saved := os.read_file(config)!
+		if !saved.contains('default_entry: 2\n') {
+			return error('replacement is not selected by Limine')
 		}
-		println('${arch} ${mode}: ${device} rdev ${number}')
+		os.write_file(config, saved.replace('default_entry: 2\n', 'default_entry: 1\n'))!
+		run(['mcopy', '-o', '-i', esp, config, '::/limine.conf'])!
+		serial := boot(arch, firmware, state, disk, '', 'fallback')!
+		check_identity(serial, firmware, device, 'a')!
 	}
 }
 
 fn main() {
-	if os.args.len != 6 {
-		eprintln('usage: run.v VINIX_SOURCE ARCH KERNEL PACKAGE_ROOT NEW_STATE_DIR')
+	if os.args.len !in [6, 8] {
+		eprintln('usage: run.v VINIX_SOURCE ARCH KERNEL PACKAGE_ROOT NEW_STATE_DIR [UPDATER NEW_KERNEL]')
 		exit(2)
 	}
+	upgrade := if os.args.len == 8 {
+		Upgrade{os.real_path(os.args[6]), os.real_path(os.args[7])}
+	} else {
+		Upgrade{}
+	}
 	check(os.real_path(os.args[1]), os.args[2], os.real_path(os.args[3]), os.real_path(os.args[4]),
-		os.abs_path(os.args[5])) or {
+		os.abs_path(os.args[5]), upgrade) or {
 		eprintln(err)
 		exit(1)
 	}
