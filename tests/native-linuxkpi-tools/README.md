@@ -55,7 +55,8 @@ controlled recipe tests do not establish a successful native host ELF or
 runtime workload. No Python or Vinix guest was executed for this batch.
 
 The thirteen retired originals total 54,042 bytes and 1,127 lines at
-`3678edd591db0173eb139f44d671a54a4f736887`. The concurrently edited
-`tests/linuxkpi/compile-v-fixture.py` remains and receives no retirement credit.
+`3678edd591db0173eb139f44d671a54a4f736887`. Use
+`tests/linuxkpi/compile-v-fixture` to emit independent fixtures, including
+`rcufixture`.
 Machine-local inputs, logs, binaries, failures and review receipts are retained
 under `~/.cache/vinix-linuxkpi-tools-native-20261012`.

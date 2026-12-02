@@ -126,8 +126,7 @@ pub fn linux_guest(row map[string]json2.Any) !int {
  if guest_native_active() {
   guest_native_generate(root + '/tests/linuxkpi/initfixture', generated, 'amd64', ['nofloat'])!
  } else {
-  python := guest_decode(row['python']!)!
-  guest_run([python, root + '/tests/kernel-gaps/compile-v-fixture.py', generated, '--arch', 'x86_64', '--module', root + '/tests/linuxkpi/initfixture'], {}, false, false)!
+  guest_run([root + '/tests/kernel-gaps/compile-v-fixture', generated, '--arch', 'x86_64', '--module', root + '/tests/linuxkpi/initfixture'], {}, false, false)!
  }
  guest_run([row['cc']!.str(), '--target=x86_64-linux-musl', '-std=gnu11', '-O2', '-nostdlib', '-ffreestanding', '-fno-stack-protector', '-fno-pie', '-Wno-unused-function', '-Wno-unused-parameter', '-I', root + '/kernel/c', '-isystem', root + '/kernel/freestnd-c-hdrs', '-static', '-fuse-ld=lld', '-Wl,-e,_start', '-Wl,--build-id=none', generated, root + '/tests/linuxkpi/initfixture/entry.S', '-o', rootfs + '/sbin/init'], {}, false, false)!
  initramfs := state + '/initramfs.tar'

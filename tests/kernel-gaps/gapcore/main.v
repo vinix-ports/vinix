@@ -189,7 +189,7 @@ fn main_policy(args map[string]ah.Value) !ah.Value {
 
 fn hypervisor(args map[string]ah.Value) !ah.Value {
 	root := ah.field(args, 'root').text()
-	mut command := [ah.field(args, 'python').text(), join(root, 'tests/kernel-gaps/run.py')!, '--source',
+	mut command := [join(root, 'tests/kernel-gaps/run-native')!, '--source',
 		join(root, 'tests/hypervisor/guestfixture/core.v')!, '--arch', ah.field(args, 'arch').text(),
 		'--kernel-dir', ah.field(args, 'kernel_dir').text(), '--timeout',
 		ah.field(args, 'timeout').text(), '--expect', 'HYPERVISOR GUEST PASS', '--fail',

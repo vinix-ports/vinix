@@ -184,8 +184,8 @@ fn (mut p Preparation) fixture_inputs() ! {
 	mut rows := []string{}
 	for item in [['init_source', 'core.v'], ['init_abi', 'pci-arm-fixture-native-abi.h'],
 		['init_syscall', 'syscall3.S'],
-		['fixture_generator', 'tests/kernel-gaps/compile-v-fixture.py'],
-		['module_generator', 'build-support/compile-v-module.py']] {
+		['fixture_generator', 'tests/kernel-gaps/compile-v-fixture'],
+		['module_generator', 'build-support/compile-v-module']] {
 		name := lit(item[0])!
 		fixture_path := if item[0].starts_with('init_') {
 			divide(p.get('fixture'), item[1])!
@@ -432,14 +432,13 @@ fn run_values(run string, values []string, borrowed []string) ! {
 }
 
 fn generated_fixture(run string, p &Preparation) ! {
-	python := resolve('sys.executable')!
 	root := resolve('ROOT')!
-	generator := string_path(root, 'tests/kernel-gaps/compile-v-fixture.py') or {
-		release(root, python)!
+	generator := string_path(root, 'tests/kernel-gaps/compile-v-fixture') or {
+		discard(root)!
 		return err
 	}
 	discard(root)!
-	run_values(run, [python, generator, stringify(p.get('generated_source'))!, lit('--arch')!,
+	run_values(run, [generator, stringify(p.get('generated_source'))!, lit('--arch')!,
 		lit('aarch64')!, lit('--module')!, string_path(p.get('frozen'), 'armfixture')!], [])!
 }
 

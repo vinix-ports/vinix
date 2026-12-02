@@ -1,8 +1,8 @@
 #!/bin/bash
 # Assemble an amd64 ISO around an already-built kernel and initramfs. It boots
 # through either BIOS or UEFI, from a CD or written to a disk: VirtualBox VMs
-# start in BIOS mode unless EFI is switched on. Limine's pinned release
-# binaries are downloaded directly; only its small host installer is compiled.
+# start in BIOS mode unless EFI is switched on. VINIX_LIMINE_DIR can point
+# to the boot files installed by vpac. The small BIOS installer runs on the host.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -52,10 +52,14 @@ sha256_file() {
     fi
 }
 
-LIMINE_DIR="$(limine_binary_dir "$BUILD_DIR/limine")"
+LIMINE_DIR="${VINIX_LIMINE_DIR:-$(limine_binary_dir "$BUILD_DIR/limine")}"
 
 # The host tool that writes the BIOS boot sector of a hybrid image.
-LIMINE_TOOL="$BUILD_DIR/limine/limine-$LIMINE_BINARY_VERSION"
+if [ -n "${VINIX_LIMINE_DIR:-}" ]; then
+    LIMINE_TOOL="$ISO_STAGING_DIR/limine"
+else
+    LIMINE_TOOL="$BUILD_DIR/limine/limine-$LIMINE_BINARY_VERSION"
+fi
 if [ ! -x "$LIMINE_TOOL" ]; then
     echo "==> Building the Limine host installer..."
     cc -O2 -std=c99 -D_FILE_OFFSET_BITS=64 -o "$LIMINE_TOOL" "$LIMINE_DIR/limine.c"

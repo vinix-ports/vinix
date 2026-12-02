@@ -33,5 +33,6 @@ tests/kernel-gaps/test-runner
 ```
 
 The maintained command uses the [native guest supervisor](../native-guest-tools/README.md).
-ARM uses the pinned disposable ISO builder and starts QEMU directly. The older
-Python import interface remains for callers awaiting their complete ports.
+ARM uses the pinned disposable ISO builder and starts QEMU directly. V callers
+can also use `guesthost.guest` to build and boot a fixture or `guesthost.boot`
+to supervise an existing boot command.

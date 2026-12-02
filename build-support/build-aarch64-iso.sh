@@ -3,7 +3,8 @@
 # Limine's EFI boot image comes from its pinned release; the loader inside it
 # is that release built with Vinix's base revision patch
 # (scripts/build-limine-aarch64.sh), since upstream Limine refuses the
-# kernel's base revision 2 on arm64.
+# kernel's base revision 2 on arm64. VINIX_LIMINE_DIR can supply both files
+# from the installed Limine package.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -53,16 +54,23 @@ sha256_file() {
     fi
 }
 
-LIMINE_DIR="$(limine_binary_dir "$BUILD_DIR/limine")"
-"$SCRIPT_DIR/scripts/build-limine-aarch64.sh" >&2
-BOOTAA64="$SCRIPT_DIR/boot-image/limine-bin/BOOTAA64.EFI"
-if ! LC_ALL=C grep -aqF "Limine $LIMINE_BINARY_VERSION (aarch64, UEFI)" "$BOOTAA64"; then
-    echo "ERROR: $BOOTAA64 is not Limine $LIMINE_BINARY_VERSION" >&2
+if [ -n "${VINIX_LIMINE_DIR:-}" ]; then
+    LIMINE_DIR="$VINIX_LIMINE_DIR"
+    BOOTAA64="$LIMINE_DIR/BOOTAA64.EFI"
+    LIMINE_LABEL='(aarch64, UEFI)'
+else
+    LIMINE_DIR="$(limine_binary_dir "$BUILD_DIR/limine")"
+    "$SCRIPT_DIR/scripts/build-limine-aarch64.sh" >&2
+    BOOTAA64="$SCRIPT_DIR/boot-image/limine-bin/BOOTAA64.EFI"
+    LIMINE_LABEL="Limine $LIMINE_BINARY_VERSION (aarch64, UEFI)"
+fi
+if ! LC_ALL=C grep -aqF "$LIMINE_LABEL" "$BOOTAA64" ||
+   LC_ALL=C grep -aqF 'Base revision %u is no longer supported for aarch64' "$BOOTAA64"; then
+    echo "ERROR: $BOOTAA64 lacks Vinix's AArch64 Limine compatibility patch" >&2
     exit 1
 fi
 # The release's EFI boot image, with its arm64 loader replaced by the patched one.
-mkdir -p "$BUILD_DIR/limine"
-UEFI_CD="$BUILD_DIR/limine/limine-uefi-cd.bin"
+UEFI_CD="$ISO_STAGING_DIR/limine-uefi-cd.bin"
 cp "$LIMINE_DIR/limine-uefi-cd.bin" "$UEFI_CD"
 chmod u+w "$UEFI_CD"
 MTOOLS_SKIP_CHECK=1 mcopy -o -i "$UEFI_CD" "$BOOTAA64" ::/EFI/BOOT/BOOTAA64.EFI
