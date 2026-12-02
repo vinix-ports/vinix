@@ -282,6 +282,7 @@ fn kmain_thread(qemu_platform bool, acpi_platform bool) {
 	// one has nothing in it that the block device was read through.
 	fs.create(vfs_root, '/sys', 0o555 | stat.ifdir) or {}
 	fs.mount(vfs_root, '', '/sys', 'sysfs') or {}
+	sysdisk.publish_boot_target()
 	// Devices and drivers so far, and every change from here on.
 	devcore.publish()
 	syspower.publish()

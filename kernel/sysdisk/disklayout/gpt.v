@@ -8,6 +8,7 @@ pub const min_disk_bytes = u64(4) << 30
 pub const bios_start = u64(2048)
 pub const esp_start = u64(4096)
 pub const root_start = esp_start + 64 * 1024 * 1024 / sector_bytes
+pub const esp_index = 1
 pub const root_index = 2
 pub const table_sectors = u64(32)
 
@@ -80,7 +81,7 @@ pub fn root_end(sectors u64) u64 {
 pub fn entries(table &Table, sectors u64, id Identity, pending bool) {
 	unsafe {
 		table.entries[0] = Entry{ kind: bios_type, id: id.bios, first: bios_start, last: esp_start - 1 }
-		table.entries[1] = Entry{ kind: esp_type, id: id.esp, first: esp_start, last: root_start - 1 }
+		table.entries[esp_index] = Entry{ kind: esp_type, id: id.esp, first: esp_start, last: root_start - 1 }
 		table.entries[root_index] = Entry{
 			kind:  if pending { pending_type } else { root_type }
 			id:    id.root

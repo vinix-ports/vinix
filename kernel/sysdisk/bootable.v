@@ -202,6 +202,11 @@ fn mount_bootable() Outcome {
 	if !fs.install_disk_root(mut root) {
 		panic('sysdisk: could not start the installed system')
 	}
+	remember_boot_target(selected, layout.Extent{
+		index: layout.esp_index
+		first: layout.esp_start
+		count: layout.esp_bytes / layout.sector_bytes
+	})
 	report('sysdisk: running from the system on', selected, '')
 	return .booted
 }

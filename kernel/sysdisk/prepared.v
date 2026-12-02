@@ -180,6 +180,7 @@ fn mount_prepared_installation(disks []&fs.VFSNode, table &layout.Table, disk_id
 	id := prepared_id(pair) @[freed]
 	defer { unsafe { id.free() } }
 	mount_provisioned_partition(root, id) or { return false }
+	remember_boot_target(selected.disk, pair.esp)
 	if pair.btrfs {
 		report('sysdisk: running from the installed @vinix subvolume on', device, '')
 	} else {

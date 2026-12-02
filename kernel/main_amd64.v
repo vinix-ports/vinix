@@ -179,6 +179,7 @@ fn kmain_thread() {
 	// not one of the directories that unpack creates.
 	fs.create(vfs_root, '/sys', 0o555 | stat.ifdir) or {}
 	fs.mount(vfs_root, '', '/sys', 'sysfs') or {}
+	sysdisk.publish_boot_target()
 	// Devices and drivers so far, and every change from here on.
 	devcore.publish()
 	dma.publish()
