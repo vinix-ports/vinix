@@ -421,6 +421,9 @@ fn (mut d Desktop) render_element(el &ui2.Element, off_x int, off_y int, depth i
 				d.draw_builtin_glyph(el.image_path, x, y, w, h, el.text_style.color)
 			}
 		}
+		else {
+			// The framebuffer renderer does not draw UI2 OpenGL surfaces.
+		}
 	}
 
 	d.record_target(el, x, y, w, h)
