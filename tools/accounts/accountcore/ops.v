@@ -11,7 +11,7 @@ import time
 // Names an account may not take: they are, or read as, something else.
 const reserved_names = ['root', 'admin', 'administrator', 'daemon', 'nobody', 'system', 'vinix',
 	'wheel', 'users', 'guest', 'operator', 'sudo', 'bin', 'sys', 'adm', 'tty', 'disk', 'audio',
-	'video', 'input', 'kmem', 'shadow']
+	'video', 'input', 'kmem', 'shadow', 'vinix-sshd']
 
 pub struct NewUser {
 pub:
@@ -145,7 +145,7 @@ pub fn (mut db Database) add_user(new NewUser) !User {
 	if !valid_name(new.name) {
 		return error('invalid user name: use lower-case letters, digits, - and _, starting with a letter')
 	}
-	if new.name in reserved_names {
+	if new.name in reserved_names && !(new.name == 'vinix-sshd' && new.system) {
 		return error('the name ${new.name} is reserved')
 	}
 	if _ := db.user(new.name) {
@@ -377,6 +377,11 @@ pub fn (mut db Database) ensure_system_accounts() ! {
 			changed: today()
 			ageing:  ['', '', '', '', '', '']
 		}
+	}
+	if _ := db.user('vinix-sshd') {
+	} else {
+		db.add_user(name: 'vinix-sshd', gecos: 'OpenSSH privilege separation', home: '/var/empty',
+			system: true)!
 	}
 	// Root is reached through an administrator's own password, never with
 	// one of its own: a record that is not already a real password becomes

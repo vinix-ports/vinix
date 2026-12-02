@@ -234,6 +234,12 @@ fn test_system_accounts() ! {
 	assert !db.is_admin(greeter)
 	assert must_shadow(db, 'root').hash == '*'
 	assert must_shadow(db, 'greeter').hash == '*'
+	sshd := must_user(db, 'vinix-sshd')
+	assert sshd.uid >= first_system_id && sshd.uid <= last_system_id
+	assert sshd.gid == must_group(db, 'vinix-sshd').gid
+	assert sshd.shell == '/sbin/nologin' && sshd.home == '/var/empty'
+	assert !db.is_admin(sshd)
+	assert must_shadow(db, 'vinix-sshd').hash == '*'
 	// Doing it again changes nothing.
 	before := format_passwd(db.users) + format_group(db.groups) + format_shadow(db.shadows)
 	db.ensure_system_accounts()!
