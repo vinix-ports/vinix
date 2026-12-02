@@ -38,7 +38,12 @@ fn sealed_key_file(input &char, password &char, destination &char, seal bool) i3
 	} else if !load_sealed_key(input, password, mut *work) { return 1 }
 	if !open_plan_destination(destination, mut work.edit, true) { return 1 }
 	if !publish_recovery(&work.edit, if seal { &work.envelope[0] } else { &work.request.key[0] }, if seal { sealed_bytes } else { 64 }) { return 1 }
-	return finish_bundle_report(C.printf(c'%s', if seal { c'sealed key published\n' } else { c'private key unsealed\n' }) >= 0)
+	printed := if seal {
+		C.printf(c'sealed key published\n')
+	} else {
+		C.printf(c'private key unsealed\n')
+	}
+	return finish_bundle_report(printed >= 0)
 }
 
 @[direct_array_access]
