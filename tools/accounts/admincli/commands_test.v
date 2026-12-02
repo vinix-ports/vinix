@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+module admincli
+
+fn test_fixed_arguments_for_reviewed_changes() ! {
+	path := '/home/admin/managed policy.json'
+	fingerprint := '1'.repeat(64)
+	policy := find(['policy', 'apply', fingerprint, path])!
+	assert policy.program == packages
+	assert policy.argv([fingerprint, path], false) == ['admin', 'policy-apply', fingerprint, path]
+	assert policy.argv([fingerprint, path], true) == ['policy-apply', fingerprint, path]
+	upgrade := find(['updates', 'apply-upgrade', fingerprint])!
+	assert upgrade.argv([fingerprint], false) == ['admin', 'apply', fingerprint, 'upgrade']
+	assert upgrade.argv([fingerprint], true) == ['apply', fingerprint, 'upgrade']
+}
+
+fn test_only_a_discoverable_command_with_the_right_arity_is_admitted() ! {
+	for args in [['users'], ['users', 'sudo', 'id'], ['services', 'list', 'service.enable'],
+		['storage', 'create', '/dev/vda'], ['network', 'hostname', 'a', 'b'],
+		['diagnostics', 'watch-boot'], ['diagnostics', 'inspect'], ['diagnostics', 'inspect', '1', '2'],
+		['diagnostics', 'observe', '1'], ['diagnostics', 'observe', '1', '2', '3'],
+		['diagnostics', 'stack'], ['diagnostics', 'stack', '1', '--thread', '2'],
+		['diagnostics', 'failures', '--system'], ['diagnostics', 'crashes', '42'],
+		['services', 'start'], ['services', 'stop', 'owner', 'name']] {
+		find(args) or { continue }
+		assert false, 'accepted ${args}'
+	}
+	for command in commands {
+		assert find([command.group, command.verb, ...command.parameters])! == command
+	}
+}
+
+fn test_process_inspection_runs_with_the_callers_credentials() ! {
+	for verb in ['inspect', 'stack'] {
+		command := find(['diagnostics', verb, '42'])!
+		assert command.program == '/usr/bin/vinix-diagnostics'
+		assert command.argv(['42'], false) == [verb, '42']
+	}
+	observation := find(['diagnostics', 'observe', '42', '3'])!
+	assert observation.program == '/usr/bin/vinix-diagnostics'
+	assert observation.argv(['42', '3'], false) == ['observe', '42', '3']
+	for verb in ['failures', 'crashes'] {
+		command := find(['diagnostics', verb])!
+		assert command.program == '/usr/bin/vinix-diagnostics'
+		assert command.argv([], false) == [verb]
+	}
+}
+
+fn test_service_lifecycle_uses_named_own_account_authentication_actions() ! {
+	for verb in ['start', 'stop', 'enable', 'disable'] {
+		command := find(['services', verb, 'example.service'])!
+		assert command.program == auth
+		assert command.argv(['example.service'], false) == ['run', 'session-service-${verb}', 'example.service']
+	}
+}

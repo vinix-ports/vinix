@@ -19,9 +19,13 @@ supplies the already built isolated kernel. The desktop's owned-child action
 tests are in `desktop/tools/tests/activity_controls_test.v`.
 
 `process_tables.v` is a standalone QEMU guest init for the process snapshot
-ABI. It checks both device layouts and reads the extended snapshot 200 times
+ABI. It checks both live device layouts and reads the extended snapshot 200 times
 to verify the process identity, CPU time, thread count and unavailable GPU
-marker. Use a QEMU guest without native AGX accounting.
+marker. It also checks that both devices report the same resident set size as
+`/proc/self/stat` when the same file pages are mapped twice. Use a QEMU guest
+without native AGX accounting. It also reads final usage after reaping a child
+that slept repeatedly, checks that an unprivileged reader cannot see another
+account's record, and fills the fixed exit ring to verify eviction.
 
 ```sh
 v -os linux -arch arm64 -cc aarch64-linux-musl-gcc -gc none -cflags -static \
@@ -32,7 +36,328 @@ VINIX_KERNEL_DIR=/tmp/worktree/kernel scripts/run-aarch64.sh --no-build \
 
 For x86-64, compile with `-arch amd64 -cc x86_64-linux-musl-gcc` and use the
 binary as `/sbin/init` in a test initramfs. The guest prints
-`ACTIVITY-GPU-PROCDEV PASS` and remains available for inspection.
+`ACTIVITY-EXIT PASS` and `ACTIVITY-GPU-PROCDEV PASS` and remains available for inspection.
+
+## Inspector history
+
+Select a process and open its inspector's **History** tab. The tab shows
+the unified cgroup path when present and the most recent 60 samples held by
+the open inspector. CPU and GPU figures are cumulative time, memory is
+resident bytes, and network figures are INET payload bytes. Event wakeups count
+completed waits that entered the scheduler through the native event wait path,
+including timer and signal returns. They exclude immediate reads, scheduler
+preemption, and the number of physical CPU wakeups. The GPU counter is
+available on backends that publish per-process engine time.
+
+History also displays **Dispatches from idle** when the kernel publishes
+`idle_dispatches` in the authorized process I/O snapshot. When a CPU's
+scheduler finds no eligible thread, it marks that CPU and credits its next
+dispatch to the selected process. A kernel task can consume the mark, and
+an idle period can pass without an instruction that enters a hardware sleep
+state. The statistic describes scheduling activity. Hardware wakeups and
+energy need separate measurements. AArch64's idle-stack handoff to an
+already runnable thread leaves the counter alone.
+
+`/dev/process-exits` retains the most recent 256 exits for the current boot as
+versioned records. Each record holds the wait status, accounting ID, monotonic
+timestamp, CPU time, completed GPU time, peak resident bytes, network bytes and
+event wakeups. The device filters each read by the caller's PID namespace, MAC
+domain, credentials and tracing authority. The inspector joins a final record
+using the accounting ID, so PID reuse cannot attach another process's usage.
+An older kernel, a denied record or an evicted record leaves the inspector's
+last samples visible. GPU work retired after the process exits falls outside
+the final snapshot.
+
+### Idle dispatch qualification
+
+```sh
+v -path '@vlib|@vmodules|tests/hardware-platform' run tests/activity-monitor/idle-dispatches/run.v \
+  --arch aarch64 --kernel /path/to/vinix --state-dir /path/to/state
+```
+
+Use `x86_64` with the matching kernel for the other target. The single-CPU
+guest checks idle dispatches and event returns during sleeps, ordinary
+handoffs while two processes stay runnable, fresh counters after fork, and
+the ordinary account's process inspection boundary.
+
+Revision `91b32b1fe` passed on AArch64 HVF and x86-64 TCG. Each guest
+counted 16 idle dispatches and 16 event returns during 16 sleeps. The 128
+runnable handoffs kept the idle dispatch count steady. The kernel builds
+used `f5c229b13` with the scheduler and accounting changes from the
+feature. The allocation scans agreed on all 385 normalized sites,
+including the 161 existing allow-list differences. The emitted dispatch
+branches only consume the CPU-local marker and update a counter. The
+Activity runner passed all 77 integration and 15 lifetime checks.
+
+The complete guest workspaces, kernel builds, generated C and host results
+are in `~/.local/state/vinix/section18-idle-dispatches/idle-dispatches.tar.gz`.
+The archive matched the retained workspace's bytes, types, modes and links.
+Its SHA-256 is
+`ff50a82ae5507276efe59b34bd1e1c3e1d6abfaac81fd08d83cc32ff5e652ca0`.
+The post-commit hook built the AArch64 app. Live publication used that
+linked ELF after retrying the staging copy. Its SHA-256 is
+`64db0c54c0d2a968900fde345970c03bfa80dcaa1eada3a6bf99001ecb91f3ad`.
+
+## Energy
+
+Activity Monitor shows signed battery power, voltage, current and charge
+history. **CPU package power (RAPL)** shows the boot CPU package's average
+power in watts on supported x86-64 systems. The kernel publishes this
+read-only value in
+`/sys/class/powercap/intel-rapl:0/vinix_package_power_mw` from consecutive
+thermal polling samples. Reads of this file use the cached samples.
+
+The reading is unavailable until two valid polls have completed. Failed
+reads, counter resets, samples more than five seconds apart, and a sample
+more than five seconds old suppress the value. Older kernels and machines
+without RAPL use the same unavailable state. The package reading is separate
+from battery power and per-process energy instrumentation remains open.
+
+### Package power qualification
+
+Revision `2f5436f72` passed six thermal test files, 80 Activity integration
+checks and 16 lifetime checks. Thermal tests cover rollover, reset and stale
+sample handling. Activity tests cover the package value independently of
+battery power, including a zero reading and missing or invalid data. The
+repeated Energy view check retained zero bytes.
+
+Isolated AArch64 and x86-64 kernels built from `d0e69f381` plus the feature
+patch. Both thermal guests verified that the kernel leaves the package power
+file absent when their virtual hardware exposes no RAPL registers. Physical
+x86 hardware with RAPL remains unqualified. The post-commit hook built and
+published the AArch64 Activity Monitor binary to the live app directory. Its
+SHA-256 is
+`cc102dfe0b90ca9e79770dbc3bce9eb5dbb2ec264b7349ddcc5e1fefa9f67689`.
+
+The source patch, kernel builds, generated C, complete guest workspaces and
+host results are in
+`~/.local/state/vinix/section18-rapl-package-power/rapl-package-power.tar.zst`.
+The archive matched the workspace's bytes, paths, types, modes and links.
+Its SHA-256 is
+`87448348174ae3934e7d7d1a4934c70216e66e74e095ff68e27021758602df37`.
+
+## Groups
+
+Open **Groups** in Activity Monitor to see the processes in the current
+snapshot grouped by their full unified cgroup path as reported by procfs.
+Each row shows the live process counts for the direct group and its subtree
+when Activity Monitor can verify an accessible count file. A row labeled
+**Sampled processes** counts the members in Activity Monitor's snapshot.
+**Group CPU time** reads the kernel's cumulative CPU time for the group and
+its descendants, including work retained after members exit. **Sampled CPU
+time** sums the cumulative time of currently sampled members when the kernel
+group total is unavailable. **Charged memory** shows the group's hierarchical
+anonymous commitment and kernel reservations from the controller's latest
+snapshot. The kernel refreshes charges about once a second. **Sampled RSS**
+adds the current sampled members' resident memory when a verified controller
+snapshot is unavailable. Shared pages can contribute to multiple members'
+resident sets. GPU time uses sampled members. Sampled CPU and GPU times
+include work done before a member joined and can fall as members leave.
+
+Group sampling runs while the view is active. It requires the process table
+and the procfs status before and after a membership read to agree on a nonzero
+accounting ID. The skipped count covers unavailable identities and records
+beyond the snapshot limit. A member without a GPU counter makes its group's
+GPU total unavailable. The view finds candidates in the caller's mount table
+and checks the device and inode on the actual count descriptor against
+`/proc/PID/cgroup_identity`. The identity includes the sampled process's
+accounting ID and the group's path. Older kernels and inaccessible or
+unverified cgroup mounts use sampled counts.
+
+Activity Monitor opens `cpu.stat` and `resource.pressure` relative to the
+same pinned directory as the verified process-count file. Live lookups refuse
+links and nested mounts. Reading the pressure snapshot avoids a fresh walk of
+process page tables. The global cgroup root uses sampled CPU and resident
+memory. A cgroup namespace rooted in a real group can display its verified
+counters. The view lists groups represented in the process snapshot.
+
+The Activity host test runner includes `tests/activity_groups_test.v` for
+grouping, unavailable data, PID reuse, rendering and view navigation. The
+allocation tracker also exercises repeated group sampling and scrolled frames.
+With Groups source revision `8e7afefc8`, the host runner passed all 77
+integration cases, including the six-language font check, and all four
+Activity lifetime cases. The Groups test retained zero bytes after 24
+sampling and drawing cycles. At that revision the stock runner stopped at
+the Startup Apps allocation test, which retained 375,200 bytes. An independent
+run also reproduced three preference fixture failures. The post-commit hook
+built the AArch64 app and published it to the guest-sync store.
+
+The evidence and executable are under
+`~/.local/state/vinix/activity-resource-groups-20261201`. The checked inventory
+receipt beside that directory has SHA-256
+`edb9646a85b6e0c595492cb722fccae9762fbb8a78320fb5b74cfcd011af3a56`.
+
+### Live group count qualification
+
+Activity Monitor revision `ad2b8822b` passed 78 integration cases and all
+15 heap cases. The Groups checks exercised a misleading mount, stale PID
+identity, a changed membership path, malformed counts and a substituted
+symlink. Twenty-four live count sampling and drawing cycles retained zero
+bytes. The post-commit hook built and published the AArch64 app.
+
+The AArch64 and x86-64 production kernels built from `fab0c9b73` with the
+procfs and cgroup changes in `ad2b8822b`. Both QEMU fixtures matched the
+reported device and inode against the real file through migration and
+checked the PID and cgroup namespace boundaries. Each passed two consecutive
+1,000-read batches with unchanged slab counts.
+
+The verified archive is
+`~/.local/state/vinix/section18-activity-cgroup-live/activity-cgroup-live.tar.zst`
+with SHA-256
+`ac22dfc57f09968758ddf72bcfb33447e32bc9cf241e09adbe22200419f996f1`.
+It contains the kernel builds, guest workspaces, host tests and published app.
+
+### Group CPU time qualification
+
+The `f14dbc1f8` reader passed the AArch64 HVF and x86-64 TCG guests using
+the retained cgroup-enabled kernels from the live count qualification. In
+both guests, a descendant's CPU time remained in its own and its ancestor's
+counters after the descendant exited. A cgroup namespace rooted in a real
+group could still read its CPU time. The reader refused the global root's
+placeholder and a same-device bind over `cpu.stat`.
+
+The Activity desktop host suite passed 81 integration and 16 lifetime cases.
+It covered substituted paths, invalid usage values, valid zero, both CPU
+labels and all six desktop languages. Twenty-four live sampling and drawing
+cycles retained zero bytes.
+
+The post-commit hook built and published the AArch64 Activity Monitor app
+from the same revision. The executable SHA-256 is
+`74a0d44abcbdf77567867335f9401e87d2db9d2fd3d8eeff2f12b7f093a10523`.
+
+The source patch, kernel digests, guest workspaces, host logs and published
+app are in
+`~/.local/state/vinix/section18-activity-group-cpu/activity-group-cpu.tar.zst`.
+The archive SHA-256 is
+`833a02ed8c8494f0e7dbb3c2e0e5e72fd1a4eb6104d48e0ab2f5a6e79ff14e67`.
+The decoded archive matched every path, byte, type, mode and link target in
+the evidence directory.
+
+### Group memory charge qualification
+
+Revision `53fc96e6c` passed on AArch64 HVF and x86-64 TCG with the retained
+kernels from the live count qualification. In each guest a descendant
+committed 4 MiB of anonymous memory, and its charge and its ancestor's charge
+grew and fell after exit. UID 1000 could read the snapshot at its real
+cgroup namespace root. The reader refused a same-device bind substitute and
+reused closed subscription slots across 129 sequential reads.
+
+The native suite passed 81 integration and 16 lifetime cases, including
+malformed snapshots, zero charges, both display labels and zero retained
+bytes across 24 live Groups refreshes. The standard app hook published the
+static AArch64 executable with SHA-256
+`353678fb0205a3d0f6da0548d933911df83bc70242a2eaa366fc380979dfb074`.
+
+The source patch, kernel digests, complete guest workspaces, host checks
+and published app are in
+`~/.local/state/vinix/section18-activity-group-memory/activity-group-memory.tar.zst`.
+Its SHA-256 is `cbbbaf1ece98233bbde1dfee78bc60830cbbc6b39a18fce1cc860ec899e5c11e`.
+The decoded archive matched the original bytes, paths, modes, types and
+link targets.
+
+### Activity heap fixtures
+
+Revision `844c97f4b` gives the Startup Apps and preference heap fixtures
+explicit ownership of their test objects. The earlier generated C put two
+3,752-byte Startup Apps models on the heap per iteration and one 115,384-byte
+Activity app object per fixture instance. The measured retention matched
+those allocations. The fixtures now release each object after closing its
+internal state.
+
+The stock host runner passed all 77 integration cases, four Activity lifetime
+cases, six Resources and Startup Apps heap cases, and five preferences and
+history heap cases. The formerly failing cases retained zero bytes with their
+original assertions and iteration counts.
+
+The post-commit hook rebuilt the static AArch64 app and published it to the
+guest-sync store. The executable, generated baseline C, logs, and test patch
+are under `~/.local/state/vinix/activity-memory-20261201.mRbMCj`. The checked
+inventory receipt beside that directory has SHA-256
+`a4948b7f5fdcde9bc6572d2b236d4b854b801172717c1e87329d2cab324eadf8`.
+
+## Private resource history
+
+**Keep resource history** opts the account into retaining up to 60 aggregate
+CPU, memory, disk and network samples across app launches. The Activity Monitor
+window checkpoints its live samples every 15 seconds and on a normal close.
+While the app is closed, the signed-in account's session broker records one
+aggregate sample every 15 seconds. An existing history opt-in also enables
+this collection. The broker stops at session shutdown. **Stop keeping history**
+removes the archive and stops recording. **Clear history** removes the saved
+points and keeps the opt-in active.
+
+The broker skips its checkpoint when a window holds the history writer lock.
+A newly opened window retries if it encounters an active checkpoint. Chart
+restore requires a sample no more than five minutes old. Rates use fresh
+cumulative counters after a writer handoff, and an explicit gap separates
+the new samples from the prior ones.
+
+`desktop/tools/test-activity.sh` includes `tests/activity_resource_history_test.v`.
+It checks bounded numeric records, expiry, chart gaps, opt-in and clear/disable,
+owner-only file modes, alias refusal and a second app instance's inability to
+overwrite an active writer's archive. The archive uses a mode 0700
+`.vinix-activity-history` directory in the owning account's home. Its binary
+`samples.v1` file is mode 0600.
+
+The collector tests exercise opt-in and disable, writer handoff, all six
+aggregate counters, expiry, and clock rollback. Run the heap check with
+the production collector and ownership rules.
+
+```sh
+v -cc clang -gc none -manualfree -d track_heap -stats desktop/activityhistory/collector_test.v
+```
+
+The closed-history QEMU fixture starts `vinix-session` under UID 1000, opts in
+to the same archive format, receives two actual CPU and memory checkpoints,
+and closes the session control channel to verify broker shutdown.
+
+```sh
+v -path '@vlib|@vmodules|tests/hardware-platform' run tests/activity-monitor/closed-history/run.v \
+  --arch aarch64 --kernel /path/to/vinix --state-dir /path/to/new-state
+```
+
+Use `--arch x86_64` with a matching kernel for the other guest.
+
+### Closed-window collection qualification
+
+Revision `e13838a87` passed on AArch64 HVF and x86-64 TCG. Both guests ran the
+session broker as UID 1000 and verified opt-in, two real CPU and memory
+checkpoints, and shutdown after closing the inherited control channel.
+The headless desktop passed 77 integration cases and 15 lifetime and heap
+cases. The collector's 64-write heap check retained zero bytes, and its two
+functional cases passed with AddressSanitizer and UndefinedBehaviorSanitizer.
+The native service build and cache check passed, along with three broker
+lifecycle and five broker heap cases. The standard post-commit hook
+published a static AArch64 Activity executable to the guest-sync store.
+
+The complete guest workspaces, host test logs, source patch and kernel
+digests are under `~/.local/state/vinix/section18-activity-closed-history`.
+The checked `closed-history-proof.tar.gz` matched the original workspace
+and has SHA-256 `e671f80e9b65323ca340e3c346385a2a3736dafc819849c61252536d63405969`.
+The adjacent publication log and executable identity record the app build.
+
+### Initial history support qualification
+
+The headless desktop stage passed all 74 Activity cases and three lifetime
+cases with source base `d57ed7705` and this change applied. The checkpoint
+test retained zero bytes over 24 writes and reads. The Startup Apps memory
+test retained 375,200 bytes. Three preference lifetime cases also retained
+one compiler-allocated `ActivityApp` per fixture before and after this change.
+Each retained app grew from 115,240 to 115,280 bytes with the inline archive
+state. The logs are under `~/.local/state/vinix/activity-resource-history-v1`.
+
+## Process history qualification
+
+Isolated aarch64 and x86-64 builds from `0ecab55c7` with this Activity Monitor
+change passed the process-table fixture in QEMU. The host ran 70 Activity
+Monitor tests and three lifetime tests successfully. The full host runner
+reported a Startup Apps allocation failure. The same test retained
+375,200 bytes on the unmodified revision and with this change.
+
+The retained kernels, guests and logs are in
+`/Users/alex/code/vinix-artifacts/section18-activity-20261201`. The SHA-256 of
+the checked `SHA256SUMS` manifest is
+`9e35fc5572f246790592146ee7a688aaeb647bb9f1755ca92ac4b2eae30b892d`.
 
 `metrics.c` checks advancing machine and per-core CPU counters, regular-file and
 positioned logical I/O accounting, and INET UDP loopback payload counters.

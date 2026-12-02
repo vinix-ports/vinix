@@ -376,6 +376,9 @@ second window system or image service at runtime.
 The compositor passes standalone apps their protocol pipes as
 `VINIX_REQUEST_FD` and `VINIX_RESPONSE_FD` environment variables, leaving
 their command line free for document paths.
+The hosted UI2 backend sends the title passed to `ui2.run_window` in its
+startup reply. The compositor uses it in window chrome and previews. The
+catalog supplies the launcher identity and the fallback for older clients.
 
 The compositor keeps a content-keyed binary in the persistent
 `build-aarch64-desktop-apps/` cache, outside the disposable compositor and
@@ -494,7 +497,8 @@ The direct launcher writes Firefox's upstream graphics and GTK diagnostics to
 enable glamor/DRI3 and Firefox WebRender over X11 EGL. The embedded window uses
 Xvfb's software surface so the native compositor can copy it into the desktop.
 
-Vox has a native UI2 Start-menu entry. Its CPU renderer publishes shared
+The release desktop ISOs and M1 desktop image preinstall Vox. Open it from
+Start or run `vox`. Its CPU renderer publishes shared
 surfaces directly to the Vinix compositor, with browser input over native IPC.
 The browser uses its existing DOM, layout, JavaScript and tab implementation;
 its private runtime needs no X11 libraries or display server. See
@@ -701,7 +705,18 @@ success only after acknowledgement; failed or unavailable copies preserve its
 previous contents.
 The bit editor comparison is [Apple's programmer Calculator guide](https://support.apple.com/en-bh/guide/calculator/calc8990e3ee/mac).
 
-Terminal supports mouse selection of UTF-8 cells across physical output rows,
+The Terminal shortcut opens Witty on the native UI2 desktop. The amd64 and
+arm64 desktop images include it as `/usr/bin/witty`, including the compact M1
+deployment image. The image builders use a committed revision of the sibling
+`witty` checkout. Set `VINIX_WITTY_SOURCE` to use a different checkout, or
+`VINIX_WITTY_AARCH64_BINARY` or `VINIX_WITTY_X86_64_BINARY` to stage a prebuilt
+static Vinix Witty executable for that architecture. Set `VINIX_WITTY_V` to
+reuse a V compiler prepared by Witty's `install-v.sh`. The builders also stage
+Witty's terminfo, shell integration and themes from its installation prefix.
+
+The built-in terminal handles first-run installs, desktop rebuild recovery,
+and the Software command console. It also opens on images without Witty.
+It supports mouse selection of UTF-8 cells across physical output rows,
 including scrollback and the alternate screen. Drag to select, then choose
 Copy from the context menu or Cmd-C. Right-click output for Find, Copy,
 Text/Block selection and Clear scrollback. The search bar appears only while
@@ -880,6 +895,12 @@ logical file bytes, foreground physical disk bytes and Internet socket payload
 bytes with cumulative totals and rates. Export writes a diagnostic report to
 the user's home directory through a synced temporary file.
 
+**Groups** summarizes the current process snapshot by full cgroup path. Each
+row shows member count and the members' cumulative CPU time, GPU time and
+resident memory. The view reports skipped processes and leaves GPU time
+unavailable when a member lacks a GPU counter.
+[Activity Monitor group verification](../tests/activity-monitor/README.md#groups)
+
 Resources graphs show machine CPU history, per-core CPU history, physical
 memory and kernel memory pressure, disk transfers and Internet socket traffic.
 The kernel exports cumulative counters; userspace computes differences over
@@ -888,6 +909,16 @@ counter reset leaves rates unavailable until a valid next sample. CPU load in
 the process list is a percentage of one CPU, so multithreaded work can exceed
 100 percent. The machine graph is normalized across its cores. Memory in the
 list is resident memory; the inspector separately reports mapped space.
+
+Select **Keep resource history** in Resources to restore recent aggregate
+charts when reopening Activity Monitor. The archive holds at most 60 samples
+of CPU load, memory use, disk rates and Internet payload rates. It restores
+points at most five minutes old and shows a break between app instances. The
+app collects samples while open and refresh is running. The owner-only
+archive contains numeric measurements and sample times. Process details,
+per-core charts, GPU and energy charts stay out of the archive. **Clear
+history** empties it, and **Stop keeping history** removes the saved record
+and turns off storage to disk.
 
 The process list attributes completed Apple AGX G13 vertex, fragment and compute
 time to the process that submitted the work. GPU Time sums time across engines.

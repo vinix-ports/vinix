@@ -8,6 +8,9 @@
 // disk, once each, saying exactly what it missed.
 module main
 
+import accountcore
+import authclient
+import authproto
 import eventcore
 import os
 
@@ -86,7 +89,7 @@ fn scenario_audit(mut t Test) {
 		}
 		t.check(found, 'no record of sam being refused ${wanted[0]} ${wanted[1]}')
 	}
-	mut bind_port := u64(0)
+	mut refused_bind_80 := false
 	mut killed := u64(0)
 	mut logins := 0
 	mut root_allowed := false
@@ -94,8 +97,9 @@ fn scenario_audit(mut t Test) {
 	mut auth_ran := false
 	for event in snapshot.events {
 		kind := eventcore.kind_name(event.kind)
-		if kind == 'network' && event.uid == sam.uid {
-			bind_port = event.arg
+		if kind == 'network' && event.label == 'bind' && event.denied && event.uid == sam.uid
+			&& event.session == sam_session && event.arg == 80 {
+			refused_bind_80 = true
 		}
 		if kind == 'signal' && event.uid == sam.uid {
 			killed = event.arg
@@ -118,7 +122,7 @@ fn scenario_audit(mut t Test) {
 			auth_ran = true
 		}
 	}
-	t.check(bind_port == 80, 'the refused port is recorded as ${bind_port}')
+	t.check(refused_bind_80, 'the rejected bind records port 80 in sam\'s sweep session')
 	t.check(killed == 1, 'the process sam tried to signal is recorded as ${killed}')
 	t.check(logins == 3, '${logins} logins recorded, not 3')
 	t.check(root_allowed, 'no record of root, outside any login, being allowed to set the host name')
@@ -195,4 +199,95 @@ fn scenario_audit(mut t Test) {
 	}
 	final := os.ls('/var/log/vinix-audit') or { []string{} }
 	t.check(final.len == 3 && 'events.log.2' in final && 'events.log.3' !in final, 'after more records the directory holds ${final}')
+	qualify_audit_commands(mut t, db, alex, sam, log)
+}
+
+fn qualify_audit_commands(mut t Test, db accountcore.Database, alex accountcore.User, sam accountcore.User, log string) {
+	help := run([admin_program, 'help', 'services'], '', db, sam)
+	t.check(help.status == 0 && help.output.contains('services audit-status')
+		&& help.output.contains('services audit-flush'), 'security event commands appear in help')
+	contents := read_text(log)
+	for command in ['audit-status', 'audit-flush'] {
+		denied := run([admin_program, 'services', command], sam_password + '\n', db, sam)
+		t.check(denied.status != 0 && denied.output.contains('not permitted'),
+			'ordinary account cannot use ${command}')
+	}
+	direct := run(['/usr/sbin/vinix-security-events', '--status'], '', db, sam)
+	t.check(direct.status != 0 && direct.output.contains('requires root'), 'direct system status requires root')
+	wire := probe(['audit-flush'], db, sam)
+	t.check(wire.status == 0, 'the daemon rejects the ordinary account\'s direct flush request')
+	status := run([admin_program, 'services', 'audit-status'], alex_password + '\n', db, alex)
+	t.check(status.status == 0 && status.output.contains('kernel-retained ')
+		&& status.output.contains('log-through ') && status.output.contains('collector stopped')
+		&& !status.output.contains('label='),
+		'authenticated aggregate audit status: ${status.output}')
+	t.check(read_text(log) == contents, 'status and denied commands leave the event log alone')
+	flushed := run([admin_program, 'services', 'audit-flush'], alex_password + '\n', db, alex)
+	t.check(flushed.status == 0 && flushed.output.contains('pending 0\n')
+		&& !flushed.output.contains('label='), 'authenticated flush covers the sampled ring: ${flushed.output}')
+	updated := read_text(log) + read_text(log + '.1')
+	t.check(updated.contains(' label=auth:run_system-audit-status_as_alex:'),
+		'the old status action is in the saved kernel stream')
+	audit := read_text('/var/log/vinix/auth.log')
+	t.check(audit.contains('uid=${alex.uid} run system-audit-flush as alex: exit 0')
+		&& audit.contains('uid=${sam.uid} run system-audit-flush: denied'),
+		'the authentication log attributes both flush decisions')
+	qualify_live_collector(mut t, db, alex, log)
+}
+
+fn probe_audit_flush() int {
+	mut response := authclient.ask_root(authclient.default_socket, authproto.op_run,
+		'system-audit-flush'.bytes(), []u8{}, []u8{}) or { return 1 }
+	defer { response.close() }
+	return if response.code == authproto.status_denied { 0 } else { 2 }
+}
+
+fn wait_collected(mut process os.Process, path string, sequence u64) bool {
+	needle := ' seq=${sequence} '
+	for _ in 0 .. 200 {
+		if !process.is_alive() { return false }
+		if read_text(path).contains(needle) || read_text(path + '.1').contains(needle) { return true }
+		C.usleep(10_000)
+	}
+	return false
+}
+
+fn qualify_live_collector(mut t Test, db accountcore.Database, alex accountcore.User, log string) {
+	binary := '/usr/sbin/vinix-security-events'
+	mut process := os.new_process(binary)
+	defer {
+		if process.is_alive() { process.signal_term(); process.wait() }
+		process.close()
+	}
+	process.set_args(['--interval-ms', '10'])
+	process.run()
+	if !t.check(process.pid > 0, 'could not start continuous collection') { return }
+	C.sethostname(c'audit-live-first', 16)
+	first := events_now(mut t).total
+	if !t.check(wait_collected(mut process, log, first), 'continuous collector saved the first event') { return }
+	active := run([admin_program, 'services', 'audit-status'], alex_password + '\n', db, alex)
+	t.check(active.status == 0 && active.output.contains('collector running'),
+		'authenticated status reports a running collector')
+	moved := binary + '.moved-for-test'
+	os.rename(binary, moved) or {
+		t.check(false, 'could not move the running collector in the test image')
+		return
+	}
+	defer { os.rename(moved, binary) or { t.check(false, 'could not restore the test executable') } }
+	C.usleep(1_000_000)
+	C.sethostname(c'audit-live-next', 15)
+	next := events_now(mut t).total
+	t.check(next > first && wait_collected(mut process, log, next),
+		'collector kept its PID and collected after replacing its image through the moved inode')
+	moved_status := run([moved, '--status'], '', none, none)
+	t.check(moved_status.status == 0 && moved_status.output.contains('collector running'),
+		'the continuous collector stays visible through in-place restarts')
+	duplicate := run([moved], '', none, none)
+	t.check(duplicate.status != 0 && duplicate.output.contains('collection is already running'),
+		'the collector still excludes duplicates after restarting')
+	process.signal_term()
+	process.wait()
+	stopped := run([moved, '--status'], '', none, none)
+	t.check(stopped.status == 0 && stopped.output.contains('collector stopped'),
+		'collector exit drops its private lock')
 }

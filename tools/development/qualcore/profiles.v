@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 module qualcore
 
+import json2
 import os
 
 const c_source = '#include <stdio.h>
@@ -51,6 +52,19 @@ fn main() {
 }
 '
 
+const cargo_source = 'use std::{fs, thread};
+fn main() {
+    let answer = thread::spawn(vinix_local::answer).join().unwrap();
+    fs::write("project.data", answer.to_string()).unwrap();
+    assert_eq!(fs::read_to_string("project.data").unwrap(), "42");
+    println!("VINIX-TOOLCHAIN:PASS");
+}
+#[test]
+fn resolves_the_local_dependency() {
+    assert_eq!(vinix_local::answer(), 42);
+}
+'
+
 const go_source = 'package main
 import ("fmt"; "os")
 func main() {
@@ -77,6 +91,24 @@ const node_source = 'const fs = require("node:fs");
 const crypto = require("node:crypto");
 fs.writeFileSync("project.data", "42", {mode: 0o600});
 if (fs.readFileSync("project.data", "utf8") !== "42" || crypto.createHash("sha256").update("42").digest("hex").length !== 64) process.exit(1);
+console.log("VINIX-TOOLCHAIN:PASS");
+'
+
+const typescript_source = 'declare function require(name: "node:fs"): {
+    writeFileSync(path: string, data: string, options: {mode: number}): void;
+    readFileSync(path: string, encoding: "utf8"): string;
+};
+const fs = require("node:fs");
+const answer: number = [20, 22].reduce((a, b) => a + b);
+fs.writeFileSync("project.data", String(answer), {mode: 0o600});
+if (fs.readFileSync("project.data", "utf8") !== "42") throw new Error("readback");
+console.log("VINIX-TOOLCHAIN:PASS");
+'
+
+const npm_source = 'const fs = require("node:fs");
+const answer = require("vinix-local-dependency");
+fs.writeFileSync("project.data", String(answer), {mode: 0o600});
+if (fs.readFileSync("project.data", "utf8") !== "42") process.exit(1);
 console.log("VINIX-TOOLCHAIN:PASS");
 '
 
@@ -108,16 +140,11 @@ fn (mut runner Runner) profile(name string) ! {
 		}
 		'rust' {
 			runner.write('main.rs', rust_source)!
-			runner.command('rustc', ['--edition=2021', '-g', '-o', 'project', 'main.rs'])!
+			runner.command('rustc', ['--edition=2021', '-g', ...runner.native_rust_flags()!, '-o',
+				'project', 'main.rs'])!
 			runner.verify_binary('project')!
 		}
-		'cargo' {
-			os.mkdir(runner.work + '/src')!
-			runner.write('src/main.rs', rust_source)!
-			runner.write('Cargo.toml', '[package]\nname = "vinix-project"\nversion = "0.1.0"\nedition = "2021"\n')!
-			runner.command('cargo', ['build', '--offline'])!
-			runner.verify_binary('target/debug/vinix-project')!
-		}
+		'cargo' { runner.cargo_project()! }
 		'go' {
 			runner.write('main.go', go_source)!
 			runner.command('go', ['build', '-trimpath', '-buildvcs=false', '-o', 'project', 'main.go'])!
@@ -135,16 +162,12 @@ fn (mut runner Runner) profile(name string) ! {
 		}
 		'node' {
 			runner.write('project.js', node_source)!
-			if runner.command('node', ['project.js'])!.trim_space() != marker {
-				return error('Node project failed')
-			}
+			runner.verify_javascript()!
 		}
 		'typescript' {
-			runner.write('project.ts', 'const answer: number = [20, 22].reduce((a: number, b: number) => a + b);\nif (answer !== 42) throw new Error("answer");\nconsole.log("VINIX-TOOLCHAIN:PASS");\n')!
-			runner.command('tsc', ['--strict', '--target', 'ES2020', 'project.ts'])!
-			if runner.command('node', ['project.js'])!.trim_space() != marker {
-				return error('TypeScript output failed')
-			}
+			runner.write('project.ts', typescript_source)!
+			runner.javascript_tool('tsc', ['--strict', '--target', 'ES2020', 'project.ts'])!
+			runner.verify_javascript()!
 		}
 		'make', 'cmake', 'ninja' { runner.build_system(name)! }
 		'npm' { runner.npm_project()! }
@@ -167,6 +190,40 @@ fn (mut runner Runner) profile(name string) ! {
 		'http' { runner.http_project()! }
 		else { return error('unknown profile') }
 	}
+}
+
+fn (runner Runner) native_rust_flags() ![]string {
+	if os.uname().sysname.to_lower() != 'vinix' { return []string{} }
+	flags := ['--remap-path-prefix', runner.work + '=.']
+	bin := os.dir(tool('rustc')!)
+	sysroot := os.dir(bin) + '/share/linker'
+	if !os.is_file(sysroot + '/usr/lib/libc.a') { return flags }
+	linker := bin + '/gcc'
+	if !os.is_executable(linker) { return MissingTool{linker} }
+	return [...flags, '-C', 'linker=' + linker, '-C', 'link-arg=-B' + bin + '/', '-C',
+		'link-arg=--sysroot=' + sysroot, '-C', 'target-feature=+crt-static']
+}
+
+fn (mut runner Runner) cargo_project() ! {
+	os.mkdir(runner.work + '/src')!
+	os.mkdir_all(runner.work + '/dependency/src')!
+	runner.write('src/main.rs', cargo_source)!
+	runner.write('dependency/src/lib.rs', 'pub fn answer() -> i32 { [20, 22].iter().sum() }\n')!
+	runner.write('dependency/Cargo.toml', '[package]\nname = "vinix-local"\nversion = "1.0.0"\nedition = "2021"\n')!
+	runner.write('Cargo.toml', '[package]\nname = "vinix-project"\nversion = "0.1.0"\nedition = "2021"\n[dependencies]\nvinix-local = { path = "dependency" }\n[profile.dev]\nincremental = false\n')!
+	runner.command('cargo', ['generate-lockfile', '--offline'])!
+	flags := runner.native_rust_flags()!
+	mut config := []string{}
+	if flags.len != 0 {
+		config = ['--config', 'build.rustc=' + json2.encode(tool('rustc')!), '--config',
+			'build.rustflags=' + json2.encode(flags)]
+	}
+	runner.command('cargo', ['build', '--offline', '--locked', '--jobs=1', ...config])!
+	tests := runner.command('cargo', ['test', '--offline', '--locked', '--jobs=1', ...config])!
+	if !tests.contains('resolves_the_local_dependency ... ok') {
+		return error('Cargo did not execute the local dependency test')
+	}
+	runner.verify_binary('target/debug/vinix-project')!
 }
 
 fn (mut runner Runner) build_system(name string) ! {
@@ -198,14 +255,35 @@ fn (mut runner Runner) build_system(name string) ! {
 
 fn (mut runner Runner) npm_project() ! {
 	os.mkdir(runner.work + '/dependency')!
-	runner.write('dependency/package.json', '{"name":"vinix-local-dependency","version":"1.0.0","main":"index.js"}\n')!
+	runner.write('dependency/package.json', '{"name":"vinix-local-dependency","version":"1.0.0","main":"index.js","scripts":{"postinstall":"exit 97"}}\n')!
 	runner.write('dependency/index.js', 'module.exports = 42;\n')!
 	runner.write('package.json', '{"name":"vinix-local-project","version":"1.0.0","private":true}\n')!
-	runner.command('npm', ['pack', './dependency', '--offline', '--ignore-scripts'])!
-	runner.command('npm', ['install', './vinix-local-dependency-1.0.0.tgz', '--offline',
+	runner.javascript_tool('npm', ['pack', './dependency', '--offline', '--ignore-scripts'])!
+	runner.javascript_tool('npm', ['install', './vinix-local-dependency-1.0.0.tgz', '--offline',
 		'--ignore-scripts', '--no-audit', '--no-fund'])!
-	runner.write('project.js', 'if (require("vinix-local-dependency") !== 42) process.exit(1);\nconsole.log("VINIX-TOOLCHAIN:PASS");\n')!
-	if runner.command('node', ['project.js'])!.trim_space() != marker {
-		return error('offline package installation failed')
+	runner.write('project.js', npm_source)!
+	runner.verify_javascript()!
+}
+
+fn (mut runner Runner) javascript_tool(program string, args []string) ! {
+	if os.uname().sysname.to_lower() == 'vinix' {
+		// The maintained npm and TypeScript launchers are JavaScript files.
+		// Invoke their interpreter directly so its memory policy is explicit.
+		runner.command('node', ['--jitless', tool(program)!, ...args])!
+	} else {
+		runner.command(program, args)!
+	}
+}
+
+fn (mut runner Runner) verify_javascript() ! {
+	mut args := ['project.js']
+	if os.uname().sysname.to_lower() == 'vinix' { args.prepend('--jitless') }
+	output := runner.command('node', args)!
+	// Some V8 releases print this diagnostic before running a jitless project.
+	project_output := if args.len == 2 {
+		output.trim_string_left('Warning: disabling flag --expose_wasm due to conflicting flags\n')
+	} else { output }
+	if project_output.trim_space() != marker {
+		return error('JavaScript project returned unexpected output')
 	}
 }

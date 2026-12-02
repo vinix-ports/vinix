@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 module main
 
+import os
 import ui2
 
 #include "@VMODROOT/heap_tracker.h"
@@ -45,6 +46,12 @@ fn test_activity_inspector_releases_cached_line_rebuilds_and_frames() {
 		command: '/bin/worker --long-command "two words"'.clone(), status: 'State: S\nUid: 0\nThreads: 2'.clone(),
 		maps: '00001000-00002000 rw-p 00000000 00:00 0 [heap]'.clone(), smaps: 'Rss: 4 kB\nPrivate_Dirty: 4 kB'.clone(),
 		files: '0: /dev/tty\n1: socket:[123]'.clone()}
+	inspector.tab = .diagnostics
+	inspector.cgroup = '/session/desktop'.clone()
+	for index in 1 .. 5 {
+		inspector.diagnostics.apply(&ActivityRow{memory_bytes: 4000}, u64(index * 1000),
+			ActivityInspectorIoSnapshot{}, u64(index), u64(index))
+	}
 	begin_frame_elements()
 	warm := inspector.build(900, 540)
 	free_tree(warm)
@@ -89,4 +96,63 @@ fn test_activity_short_process_view_with_all_columns_keeps_pool_buffer_owned() {
 		live := C.vinix_heap_end()
 		assert live == 0, 'short process view with columns ${columns} retained ${live} bytes'
 	}
+}
+
+fn test_activity_group_sampling_and_scrolled_frames_release_their_buffers() ! {
+	scratch := os.getenv_opt('TMPDIR') or { os.temp_dir() }
+	proc_root := os.join_path(scratch, 'vinix-activity-groups-${os.getpid()}')
+	defer { os.rmdir_all(proc_root) or {} }
+	hierarchy := proc_root + '/hierarchy'
+	os.mkdir_all(proc_root + '/self')!
+	os.write_file(proc_root + '/self/mountinfo', '11 1 0:4 / ${hierarchy} rw - cgroup2 cgroup2 rw\n')!
+	mut monitor := ActivityMonitor{ process_total: 13 }
+	defer { monitor.free_rows() }
+	for pid in 20 .. 32 {
+		path := os.join_path(proc_root, pid.str())
+		os.mkdir_all(path)!
+		os.write_file(path + '/status', 'VinixAccountingId:\t${pid}\n')!
+		os.write_file(path + '/cgroup', '0::/services/${pid}\n')!
+		counts_dir := '${hierarchy}/services/${pid}'
+		os.mkdir_all(counts_dir)!
+		count_file := counts_dir + '/' + activity_group_count_file
+		os.write_file(count_file, 'direct 2\nsubtree 4\n')!
+		os.write_file(counts_dir + '/cpu.stat', 'usage_usec 3250000\n')!
+		os.write_file(counts_dir + '/resource.pressure', 'level normal\nmemory_current 4194304\n')!
+		info := os.stat(count_file)!
+		os.write_file(path + '/cgroup_identity', '${pid} ${info.dev} ${info.inode}\n0::/services/${pid}\n')!
+		monitor.rows << ActivityRow{ pid: pid, pid_text: pid.str(), accounting_id: u64(pid) }
+	}
+	mut groups := ActivityGroups{}
+	groups.sample(unsafe { &monitor }, proc_root)
+	assert groups.rows[0].count_text == '2 / 4'
+	assert groups.rows[0].cpu_text == '3.25 s'
+	assert groups.rows[0].live?.memory_bytes? == 4194304
+	begin_frame_elements()
+	free_tree(groups.build(440, groups.content_height(), 150, 320))
+	C.vinix_heap_begin()
+	for _ in 0 .. 24 {
+		groups.sample(unsafe { &monitor }, proc_root)
+		begin_frame_elements()
+		free_tree(groups.build(440, groups.content_height(), 150, 320))
+	}
+	groups.free()
+	live := C.vinix_heap_end()
+	if live != 0 {
+		for index in u32(0) .. C.vinix_heap_count() { eprintln(C.vinix_heap_size_at(index)) }
+	}
+	assert live == 0, 'Activity Groups sampling and drawing retained ${live} bytes'
+}
+
+fn test_activity_energy_releases_package_power_labels() {
+	mut energy := ActivityEnergy{ package_mw: i64(11925) }
+	begin_frame_elements()
+	free_tree(energy.build(480, activity_energy_min_height))
+	C.vinix_heap_begin()
+	for index in 0 .. 24 {
+		energy.package_mw = none
+		if index % 2 == 0 { energy.package_mw = i64(11925) }
+		begin_frame_elements()
+		free_tree(energy.build(480, activity_energy_min_height))
+	}
+	assert C.vinix_heap_end() == 0
 }

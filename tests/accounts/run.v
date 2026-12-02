@@ -12,7 +12,28 @@ module main
 import hwhost
 import os
 
+const gateway_network = 'user,net=10.0.2.0/24,host=10.0.2.18,dns=10.0.2.3,restrict=on,tftp={state}/tftp'
+
 const programs = [
+	hwhost.Program{
+		source: 'tools/accounts/admin.v'
+		path:   'usr/bin/vinix-admin'
+	},
+	hwhost.Program{
+		source: 'desktop/services/session'
+		path:   'usr/bin/vinix-session'
+		flags:  ['-enable-globals', '-manualfree']
+	},
+	hwhost.Program{
+		source: 'desktop/services/runner'
+		path:   'usr/bin/vinix-service-runner'
+		flags:  ['-enable-globals', '-manualfree']
+	},
+	hwhost.Program{
+		source: 'tests/accounts/service-admin-guest.v'
+		path:   'usr/bin/service-admin-fixture'
+		flags:  ['-enable-globals']
+	},
 	hwhost.Program{
 		source: 'tools/packages/main.v'
 		path: 'usr/bin/vinix-package'
@@ -128,6 +149,21 @@ scrypt_ln = 10
 		directories: ['run', 'home', 'var/log', 'usr/share/vinix/actions', 'tmp:1777']
 		scenarios:   [
 			scenario('accounts', 'the account database, homes nobody else can read, and sessions that are not root'),
+			scenario('admin', 'administrative CLI routing, account and hostname changes, and authenticated audit records'),
+			scenario('service-admin', 'ordinary account service lifecycle, durable policy and authorization logs'),
+			scenario('managed-hosts', 'local hostname mappings, stale review refusal, resolver behavior and authenticated audit records'),
+			hwhost.Scenario{
+				...scenario('managed-dns', 'reviewed DNS profiles, retained static settings, libc lookups and DHCP restoration')
+				qemu_aarch64: ['-netdev', 'user,id=dnsnet', '-device', 'virtio-net-device,netdev=dnsnet']
+				qemu_x86_64: ['-nic', 'user,model=e1000']
+			},
+			hwhost.Scenario{
+				...scenario('managed-gateway', 'change and restore the live static gateway through authenticated review')
+				cmdline: 'vinix.ipv4=10.0.2.6/28,10.0.2.3'
+				qemu_aarch64: ['-netdev', gateway_network + ',id=gatewaynet', '-device', 'virtio-net-device,netdev=gatewaynet']
+				qemu_x86_64: ['-nic', gateway_network + ',model=e1000']
+				files: [hwhost.StateFile{path: 'tftp/gateway-probe', text: 'vinix-live-gateway'}]
+			},
 			scenario('packages', 'signed application installation and an isolated account handoff from the root package frontend'),
 			scenario('elevation', 'the authentication service: passwords, throttling, actions and who may run them'),
 			scenario('sudo', 'administrator command execution, stream handoff and denial'),

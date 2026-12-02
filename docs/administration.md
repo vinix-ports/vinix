@@ -1,0 +1,105 @@
+# Administer Vinix from a terminal
+
+Run `vinix-admin help` for the administrative commands and `vinix-admin help GROUP`
+for the arguments in one group. The same commands work from a local shell or a
+shell opened through [OpenSSH](../README.md#incoming-ssh-connections). In an SSH
+session, use `ssh -t` when a command needs an interactive password prompt.
+
+| Group | Commands | Access |
+| --- | --- | --- |
+| `services` | `list`, `status`, `start NAME`, `stop NAME`, `enable NAME`, `disable NAME` | Running desktop session for the calling UID. Changes require the ordinary account's own password |
+| `services` | `ssh-status`, `ssh-start`, `ssh-stop`, `ssh-reload` manage the packaged OpenSSH listener | Administrator password or root through `vinix-authd` |
+| `services` | `audit-status` shows the background collector's state and progress. `audit-flush` saves the current kernel security snapshot | Administrator password or root through `vinix-authd` |
+| `users` | `list`, `check`, `add`, `remove`, `rename`, `password`, `lock`, `admin` | Administrator password or root through `vinix-authd` |
+| `storage` | `mounts`, `status DEVICE`, `health DEVICE`, and reviewed mapping creation, growth and removal | Read access follows the device permissions. Applying a reviewed change requires an administrator password or root |
+| `network` | `status` reads interface traffic counters. `hostname NAME` changes and saves the hostname. `hosts` manages local mappings. `dns` shows the active resolver profile. The `hosts-*` and `dns-*` commands review and apply changes | Counter, mapping and profile reads are public. Changes require an administrator password or root |
+| `updates` | `status` shows the installed image and any cached release notice. `list`, `review-upgrade`, `apply-upgrade FINGERPRINT` manage application updates | Package service read permissions. Applying a reviewed change requires an administrator password or root |
+| `updates` | `trial-receipt CHALLENGE` records the release and selected file digests from a [live trial boot](system-update-review.md#verify-the-live-trial-boot) | Read access to the trial guest's RAM root |
+| `policy` | `show`, `review FILE`, `apply FINGERPRINT FILE` manage application policy | Package service read permissions. Applying a reviewed change requires an administrator password or root |
+| `diagnostics` | `show` and `export` read logs. `inspect PID`, `observe PID SECONDS`, `stack PID`, `failures` and `crashes` read process snapshots, observations, user stacks and retained failures | Own session logs for ordinary users, system logs for root, and kernel process-inspection permissions for process reports |
+
+`vinix-admin services status` shows service names, process state, PID, and both
+the configured and current requests to run. Use `start NAME` or `stop NAME` to
+change the current request for the lifetime of the broker. Use `enable NAME` or
+`disable NAME` to apply the request now and save it for later sessions. The
+supervisor starts providers before their dependents and stops dependents first.
+After a successful command, the process state can take time to change. A service
+with `REQUESTED` set to `1` waits for its dependencies when they are down.
+
+Lifecycle commands authenticate through `vinix-authd`, which records the
+operation, calling account, and result in its audit log. The broker receives only
+a named operation for an existing user service. The desktop remains responsible
+for importing or removing service definitions.
+
+`services list` retains the broker's `vinix-service-status` version 1 format.
+After the header, each tab-delimited row contains `service`, index, hex-encoded
+name, state, PID, exit status, configured enable flag and failure count. State
+values 0 through 5 correspond to stopped, starting, running, stopping, backoff
+and failed.
+
+Run `ssh-keygen -A` as root once to prepare host keys. Use
+`vinix-admin services ssh-start` to start the managed listener on the addresses
+and ports in `/etc/ssh/sshd_config`. Start checks the configuration and host keys
+before launching. `ssh-status` reports whether the managed process is running.
+`ssh-stop` stops that listener, so new connections cannot use it. OpenSSH's
+per-connection processes handle established sessions. After editing the OpenSSH
+configuration, run `vinix-admin services ssh-reload`. The supervisor checks the
+configuration and host keys before signaling its own listener. Established
+sessions continue while OpenSSH reexecutes the listener under the same PID.
+The command acknowledges delivery of the signal. Check the listener status and
+test a new connection after changing listening addresses or authentication rules.
+Start is explicit after each boot and changes no authentication settings.
+Lifecycle commands target the supervisor's own child. The daemon uses its
+standard syslog facility. The supervisor records managed listener starts,
+failures, exits, forced stops, and reload outcomes in the root system journal.
+[OpenSSH daemon options](https://man.openbsd.org/sshd), [system diagnostics](system-diagnostics.md)
+
+Use `vinix-admin services audit-status` to see whether the background collector
+is running and compare the kernel's security event sequence with the private log.
+`audit-flush` saves the latest retained events and writes an explicit gap for
+sequences that rolled out of the kernel ring before collection. Both commands
+print counts, the boot ID, and the log's last covered sequence. The authentication
+service records the caller and outcome. [Security event collection](../tools/security-events/README.md#the-collector)
+
+`vinix-admin storage review-map DEVICE SLOT OFFSET_BYTES LENGTH_BYTES ro|rw`
+shows a proposed live mapping and prints its fingerprint. Use `storage apply-map`
+with the same arguments followed by that fingerprint. The action opens the disk
+again, verifies its identity and geometry, and passes that same open disk to the
+kernel. The authentication service records the calling account and outcome.
+[Reviewed logical volume creation](storage-volumes.md#reviewed-logical-volume-creation)
+
+Use `storage review-grow DEVICE LENGTH_BYTES` or `storage review-remove DEVICE`
+for a live `/dev/mapper/vinixN` mapping. Follow the matching `storage apply-grow`
+or `storage apply-remove` arguments with the review fingerprint. These named
+actions also record the calling account and outcome.
+[Reviewed logical volume growth and removal](storage-volumes.md#reviewed-logical-volume-growth-and-removal)
+
+`vinix-admin diagnostics inspect PID` prints one JSON snapshot of the process.
+Use `vinix-diagnostics inspect PID --thread TID` to inspect a specific thread.
+`vinix-admin diagnostics stack PID` prints a private user-stack sample.
+Use `vinix-diagnostics stack PID --thread TID` to sample a specific thread.
+`vinix-admin diagnostics failures` lists recent signal deaths and nonzero exits.
+`vinix-admin diagnostics crashes` reads retained user stacks for fatal CPU faults.
+[Process and thread diagnostics](system-diagnostics.md#inspect-a-process-or-thread)
+
+For package upgrades, read the output of `vinix-admin updates review-upgrade`,
+then pass its fingerprint to `vinix-admin updates apply-upgrade`. Review a
+policy document using `vinix-admin policy review /path/to/policy.json`, then
+pass its fingerprint and the document to `vinix-admin policy apply`. The
+package service checks the fingerprint against current state again before
+committing. System image upgrades follow the release and installation workflow.
+[Package administration and policy](application-distribution.md).
+
+Account and hostname operations use named `vinix-authd` actions. The daemon
+authenticates the kernel-reported caller and validates arguments. It records
+the outcome of submitted actions in `/var/log/vinix/auth.log` and the kernel
+security event stream. The current file and `auth.log.1` live in a private
+root-owned directory and hold up to 256 KiB each. On the first write to an
+oversized older log, the daemon keeps the newest complete lines that fit in
+the previous file. Kernel audit
+reporting continues if the log file is unavailable. `users add` and
+`users password` prompt separately for the new account's password.
+`users remove` preserves the home directory. Running the
+CLI never grants access beyond the underlying tool. The authentication client
+checks the server's root peer credentials before sending a request.
+[Accounts and privilege boundaries](accounts.md), [managed host mappings](managed-hosts.md), [managed DNS profiles](managed-dns.md).

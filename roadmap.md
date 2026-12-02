@@ -2956,25 +2956,91 @@ startup screenshots. Coverage must meet the agreed matrix before claiming parity
 
 ### 17. Development, containers and virtualization
 
+The [development qualification matrix](docs/development-containers-virtualization.md#qualification-matrix)
+records the native workflows and the remaining acceptance gates.
+
 - [ ] Make Vinix self-hosting: build the kernel, desktop, userland and packages
   inside an installed Vinix system with documented, reproducible tooling.
+  The [native build tools](tools/development/README.md) stage pinned inputs,
+  and the [desktop guest test](tests/vlang/guest-init.sh) rebuilt and reloaded
+  the desktop inside Vinix.
+  [Native ARM64 builds](tests/development/native-kernel.md#reproducible-builds-with-the-staged-compiler)
+  and [native x86-64 builds](tests/development/native-kernel.md#reproducible-x86-64-builds)
+  produced byte-identical kernel ELFs in two ordinary-account workspaces
+  per architecture. All four originals booted with their debug information
+  intact.
+  [Installed-system builds](tests/development/installed-system.md) compiled
+  and tested the shipped `lscpu` as UID/GID 1000 on both architectures.
+  Each system ran its persisted executable after a second disk-only boot.
+  Both installed systems also packaged their built ELF and verified the
+  exact package payload after the cold boot.
 - [ ] Qualify C/C++/V, Python, JavaScript/TypeScript, Rust, Go, Java and other
   reference toolchains, package managers, debuggers, IDEs and build systems.
+  [Native x86-64 C and C++](tests/development/c-cpp.md#2-december-2026-qualification)
+  compiled and ran both threaded projects as UID/GID 1000.
+  [Native Node.js, TypeScript and offline npm](tests/development/node.md)
+  passed on both architectures. [Native Rust and offline Cargo](tests/development/rust.md)
+  passed in two fresh ordinary-account workspaces per architecture with
+  matching artifacts.
+  [Native CMake and Ninja](tests/development/cmake.md#2-december-2026-x86-64-qualification)
+  built and ran the same C project in two fresh x86-64 workspaces with
+  matching executables and readbacks.
+  [Native OpenJDK](tests/development/java.md#2-december-2026-x86-64-qualification)
+  compiled, packaged and ran a Java project twice on x86-64 with matching
+  artifacts and administrator-scoped JIT approval and revocation.
 - [ ] Complete tracing/debugging interfaces, core dumps, symbols, profiling,
   process stack sampling and hang/crash reports without bypassing authorization.
+  Both native architectures passed authorized
+  [blocked-syscall snapshots](tests/process-inspection/README.md#blocked-syscall-snapshots)
+  and [blocked user-stack samples](tests/process-inspection/README.md#blocked-user-stack-samples)
+  for processes and individual threads.
+  [Offline symbolization](docs/user-stack-symbolization.md#qualification)
+  resolved saved instruction addresses to function names and source locations
+  from pinned PIE fixtures on both architectures.
 - [ ] Finish namespaces, resource groups, overlay storage and security semantics
   needed by OCI containers; qualify a mainstream runtime and rootless workflows.
+  Both native architectures passed
+  [user-namespace file ownership](docs/linux-posix-qualification.md#user-namespace-file-ownership)
+  and [confined `openat2` lookup](docs/linux-posix-qualification.md#confined-openat2-beneath-paths)
+  checks against Linux.
+  [Rootful `crun`](tests/development/oci.md) created, inspected, deleted and
+  ran offline OCI containers on both architectures with cgroup limits
+  disabled. The payload observed PID 1, the container hostname, a separate
+  root and `EROFS` on writes to that root.
+  The [AArch64 rootless run](tests/development/oci.md#aarch64-rootless-attempt)
+  stopped at libcrun's memory-file re-execution before namespace setup.
+  The same rootless bundle passed on Linux.
 - [ ] Expand VM hosting beyond the small VT-x interface: practical memory sizes,
   multiple vCPUs, interrupts/devices, Intel/AMD and ARM virtualization backends.
+  Native Intel now supports [queued maskable interrupts](docs/hypervisor.md#external-interrupts).
+  Hardware delivery requires nested VT-x or a physical Intel host.
 - [ ] Provide a maintained QEMU/backend integration or compatible host API,
   guest tools, snapshots, networking, shared folders and VM lifecycle management.
+  The [VM manager's installer workflow](tools/development/virtual-machines.md#install-from-an-iso)
+  booted Alpine installers on both architectures in host QEMU and installed
+  and rebooted the AArch64 guest from its provisioned disk. An ordinary account
+  on [AArch64 Vinix](tools/development/virtual-machines.md#vinix-hosted-aarch64-installer)
+  also installed Alpine under native QEMU TCG and verified file persistence
+  across two cold boots from the managed qcow2 disk. The
+  [Alpine guest integration check](tools/development/virtual-machines.md#alpine-guest-integration-check)
+  passed read-only 9p, guest-agent queries and authenticated loopback SSH on
+  both guest architectures in macOS-hosted QEMU. The
+  [Vinix guest share check](tools/development/virtual-machines.md#vinix-guest-share-check)
+  verified read-only enforcement and in-place host edits through a retained
+  descriptor with the native 9p driver on both architectures.
 - [ ] Qualify local databases, web/server workloads, SSH development and CI;
   provide automation/scheduled jobs with credentials and permissions under control.
+  [Git over SSH](tests/network/development.md) passed as an ordinary account
+  in Vinix guests on both architectures. [Scheduled native Go CI](tests/development/README.md#scheduled-go-ci-on-x86-64)
+  passed two fresh builds and preserved an existing output on x86-64.
 
 Acceptance: develop, debug, test and package a real project; run an isolated
 container and a practical hardware-accelerated guest OS on supported hosts.
 
 ### 18. Remote work, administration and system observability
+
+The [implementation and qualification notes](docs/remote-administration-qualification.md)
+record available workflows and the remaining acceptance gates.
 
 - [ ] Provide authenticated remote desktop and screen sharing, explicit consent,
   session locking and controlled clipboard/file/device redirection.

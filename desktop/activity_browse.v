@@ -711,6 +711,7 @@ fn activity_vertical_scrollbar(x int, y int, height int, monitor &ActivityMonito
 fn (mut a ActivityApp) handle_browse(action string) bool {
 	if a.handle_utility(action) { return true }
 	if action in [activity_action_search, activity_action_filter, activity_action_tree, activity_action_columns] {
+		if a.view == .groups { a.groups.clear() }
 		a.view = .processes
 		a.inspector_open = false
 		a.panel_scroll = 0
@@ -886,7 +887,7 @@ fn (mut a ActivityApp) key_input(input string) {
 		if a.monitor.selected_pid > 0 {
 			a.inspector_open = true
 			a.view = .processes
-			a.inspector.sample(a.monitor.selected_pid)
+			a.inspect_selected()
 		}
 		return
 	}
@@ -987,6 +988,8 @@ fn (a &ActivityApp) next_poll_ms() u64 {
 
 fn (mut a ActivityApp) close_app() {
 	a.save_view_preferences()
+	a.resources.checkpoint_history(u64(monotonic_millis()), true)
+	a.resources.storage.close()
 	a.preferences.close()
 	if a.utility_status.len > 0 { unsafe { a.utility_status.free() } }
 	a.inspector.close()
@@ -995,6 +998,7 @@ fn (mut a ActivityApp) close_app() {
 	a.startup.free()
 	a.gpu.free()
 	a.energy.free()
+	a.groups.free()
 	a.monitor.free_rows()
 	unsafe {
 		a.monitor.previous.free()

@@ -2054,6 +2054,9 @@ Carga de batería: {0}
 activity.energy.current
 Corriente: {0} A
 -----
+activity.energy.package_power
+Potencia del paquete de CPU (RAPL): {0}
+-----
 activity.energy.power
 Potencia de batería: {0} W
 -----
@@ -2321,6 +2324,33 @@ Recursos
 activity.view.startup
 Inicio
 -----
+activity.view.groups
+Grupos
+-----
+activity.groups.scope
+Tiempo de GPU de los miembros muestreados
+-----
+activity.groups.skipped
+Procesos omitidos: {0}
+-----
+activity.groups.live_count
+Directos / subárbol
+-----
+activity.groups.sampled_count
+Procesos muestreados
+-----
+activity.groups.rss
+RSS muestreada
+-----
+activity.groups.live_memory
+Memoria imputada
+-----
+activity.groups.live_cpu
+CPU del grupo
+-----
+activity.groups.sampled_cpu
+CPU de la muestra
+-----
 activity.startup.launch_ms
 {0} ms
 -----
@@ -2375,6 +2405,33 @@ Los contadores de E/S del proceso no están disponibles.
 activity.inspector.io.unknown
 Desconocido
 -----
+activity.inspector.diagnostics
+Historial
+-----
+activity.inspector.resource_group
+Grupo de recursos: {0}
+-----
+activity.inspector.exited
+El proceso terminó. Se muestran los datos guardados por el Monitor de actividad.
+-----
+activity.inspector.history
+Muestras recientes de actividad
+-----
+activity.inspector.history_time
+{0} desde el inicio del seguimiento
+-----
+activity.inspector.history_usage
+Tiempo de CPU {0} · Tiempo de GPU {1} · Memoria {2}
+-----
+activity.inspector.final_usage
+Al terminar · Tiempo de CPU {0} · Tiempo de GPU {1} · Pico de memoria {2}
+-----
+activity.inspector.history_counters
+Recibidos {0} B · Enviados {1} B · Activaciones por eventos {2}
+-----
+activity.inspector.idle_dispatches
+Turnos tras inactividad {0}
+-----
 activity.search.done
 Cerrar búsqueda
 -----
@@ -2401,6 +2458,15 @@ Borrar historial (Ctrl-L)
 -----
 activity.history.cleared
 Historial de recursos borrado
+-----
+activity.history.keep
+Guardar historial
+-----
+activity.history.stop
+Dejar de guardar
+-----
+activity.history.unavailable
+El historial privado de recursos no está disponible
 -----
 activity.filter.inactive
 Procesos inactivos
@@ -5103,3 +5169,132 @@ No se pudo cambiar la velocidad del puntero.
 -----
 settings.pointer.restart
 Reinicie el escritorio para cambiar la velocidad del puntero.
+-----
+tray.share.title
+Compartir pantalla
+-----
+tray.share.active_short
+Compartiendo
+-----
+tray.share.description
+Permite que una persona vea tu pantalla.
+-----
+tray.share.invite
+Invitar por SSH
+-----
+tray.share.waiting
+Esperando una conexión por SSH.
+-----
+tray.share.cancel
+Cancelar invitación
+-----
+tray.share.viewer
+Alguien se conectó con esta cuenta.
+-----
+tray.share.confirm
+¿Compartir la pantalla con esta persona?
+-----
+tray.share.approve
+Compartir pantalla
+-----
+tray.share.deny
+Rechazar
+-----
+tray.share.active
+La pantalla se comparte en modo de lectura.
+-----
+tray.share.stop
+Dejar de compartir
+-----
+tray.share.failed
+No se pudo abrir el socket de pantalla.
+-----
+tray.share.control
+Compartir con control
+-----
+tray.share.control_active
+El visitante controla el teclado y el ratón.
+-----
+tray.share.control_short
+Control remoto
+-----
+tray.share.text.send
+Enviar texto copiado
+-----
+tray.share.text.receive
+Recibir texto del visor
+-----
+tray.share.text.discard
+Descartar texto del visor
+-----
+tray.share.text.copy
+Copiar texto del visor
+-----
+tray.share.text.waiting
+Esperando texto del visor.
+-----
+tray.share.text.failed
+No se pudo transferir el texto.
+-----
+tray.share.file.offer
+Ofrecer un archivo
+-----
+tray.share.file.cancel
+Cancelar el envío
+-----
+tray.share.file.waiting
+Esperando la descarga.
+-----
+tray.share.file.sending
+Enviando archivo…
+-----
+tray.share.file.complete
+Archivo enviado.
+-----
+tray.share.file.failed
+Error en la transferencia.
+-----
+tray.share.file.invalid
+Elige un archivo regular de hasta 8 MiB.
+-----
+tray.share.upload.receive
+Recibir un archivo
+-----
+tray.share.upload.cancel
+Cancelar la recepción
+-----
+tray.share.upload.waiting
+Esperando el archivo del visor.
+-----
+tray.share.upload.ready
+El archivo está listo para guardar.
+-----
+tray.share.upload.save
+Guardar archivo recibido
+-----
+tray.share.upload.invalid
+Elige un nombre nuevo en una carpeta propia.
+-----
+tray.share.upload.failed
+El envío falló o caducó.
+-----
+tray.share.upload.saved
+Archivo recibido guardado.
+-----
+tray.share.audio.allow
+Permitir un clip de audio
+-----
+tray.share.audio.cancel
+Cancelar audio del visor
+-----
+tray.share.audio.waiting
+Esperando el audio del visor.
+-----
+tray.share.audio.playing
+Reproduciendo audio del visor.
+-----
+tray.share.audio.complete
+Audio reproducido.
+-----
+tray.share.audio.failed
+El audio falló o caducó.

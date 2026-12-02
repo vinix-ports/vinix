@@ -682,6 +682,14 @@ running root filesystem. Direct Alpine package names also work, for example
 ### Incoming SSH connections
 
 The network-tools layer includes the OpenSSH server on arm64 and amd64.
+Run `ssh-keygen -A` as root before starting the server for the first time.
+Password login is disabled by default. To let ordinary users sign in with
+their Vinix account password, set `PasswordAuthentication yes` in
+`/etc/ssh/sshd_config.d/90-vinix.conf` and start or restart `sshd`. The
+server uses the desktop's authentication service (`vinix-authd`), including
+its password retry limits. On a system without a graphical session, run
+`vinix-account init` and start `vinix-authd` as root first.
+
 To allow root login, copy your client public key into Vinix as
 `/tmp/client.pub`. Run these commands as root to authorize the key and start
 the server.
@@ -699,6 +707,10 @@ Connect from the client with `ssh root@VINIX_IP`. Stop the server with Ctrl+C
 in its terminal. `scp` and `sftp` use the same server. On a RAM-root boot,
 `/etc/ssh` is temporary, so keep the generated host keys on persistent storage
 if the machine should present the same identity after reboot.
+
+For an audited background listener, use `vinix-admin services ssh-start`
+after generating the host keys. The same service group provides `ssh-status`
+and `ssh-stop`. [Manage the OpenSSH listener](docs/administration.md#administer-vinix-from-a-terminal)
 
 ### Persistent files in aarch64 QEMU
 
@@ -1238,12 +1250,17 @@ can run that architecture. It publishes the images and sidecars with checksums
 as a GitHub release.
 
 ```sh
-./scripts/deploy-iso.sh --no-publish --tag=iso-2026-10-01
-./scripts/deploy-iso.sh --draft --tag=iso-2026-10-01 --whats-new=notes.md
+./scripts/deploy-iso.sh --whats-new=changes.md
+./scripts/deploy-iso.sh --no-publish
+./scripts/deploy-iso.sh --prepare-only --channel=preview --tag=iso-preview-YYYY-MM-DD \
+    --whats-new=preview-changes.md
 ```
 
-Use the same tag and Vinix commit when preparing the inputs and assembling the
-release. GitHub must already have the selected commit before publication.
+Prepare the inputs for the selected release tag and Vinix commit. Push the
+commit before publication. Stable releases are the default downloads. Preview images are published as
+GitHub prereleases. Both channels include a verifiable `vinix-image-ARCH.json`
+inventory, source and license digests, and migration guidance.
+[Release management](docs/release-management.md)
 
 To retain a published optional iOS runtime while rebuilding both desktop images,
 set `VINIX_IOS_RELEASE_RUNTIME` to its local executable,

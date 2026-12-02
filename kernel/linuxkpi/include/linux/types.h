@@ -38,12 +38,14 @@ typedef unsigned long ulong;
 #define DECLARE_BITMAP(name, bits) unsigned long name[BITS_TO_LONGS(bits)]
 #include <asm/posix_types.h>
 #ifndef VINIX_LINUXKPI_HOST_TEST
+typedef unsigned int u_int;
 typedef __kernel_pid_t pid_t;
 typedef __kernel_clockid_t clockid_t;
 typedef __kernel_clock_t clock_t;
 typedef __kernel_uid32_t uid_t;
 typedef __kernel_gid32_t gid_t;
 typedef __kernel_mode_t mode_t;
+typedef __kernel_off_t off_t;
 #endif
 struct callback_head {
     struct callback_head *next;

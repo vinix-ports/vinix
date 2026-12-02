@@ -63,6 +63,8 @@ enum ProcFSKind {
 	process_stat
 	statm
 	status
+	task_syscall
+	task_user_stack
 	meminfo
 	kernel_resources
 	slabinfo
@@ -72,7 +74,9 @@ enum ProcFSKind {
 	version
 	ostype
 	osrelease
+	boot_id
 	bootlog
+	installed_slot
 	text
 	cpuinfo
 	machine_stat
@@ -93,6 +97,7 @@ enum ProcFSKind {
 	sessionid
 	seat_session
 	process_cgroup
+	process_cgroup_identity
 	environ
 	sysctl
 	memfd_noexec
@@ -127,6 +132,8 @@ pub mut:
 	// files and the static ones under /proc/sys.
 	pid  int
 	tid  int
+	// The exact task incarnation described by a live sample file.
+	task_sample_identity u64
 	// For an entry of /proc/<pid>/fdinfo, the descriptor it describes.
 	fdnum int
 	text string
@@ -316,6 +323,7 @@ fn (mut this ProcFS) build_root(parent &VFSNode, name string, view voidptr) &VFS
 	add_procfs_file(mut root, 'uptime', .uptime)
 	add_procfs_file(mut root, 'version', .version)
 	add_procfs_file(mut root, 'bootlog', .bootlog)
+	add_procfs_file(mut root, 'vinix_installed_slot', .installed_slot)
 	mut audit_node := add_procfs_file(mut root, 'security_audit', .security_audit)
 	audit_node.resource.stat.mode = stat.ifreg | 0o400
 	// Decisions the kernel made and trusted services report; see
@@ -335,6 +343,8 @@ fn (mut this ProcFS) build_root(parent &VFSNode, name string, view voidptr) &VFS
 	mut sys_kernel := add_procfs_directory(mut sys, 'kernel')
 	add_procfs_file(mut sys_kernel, 'ostype', .ostype)
 	add_procfs_file(mut sys_kernel, 'osrelease', .osrelease)
+	mut sys_random := add_procfs_directory(mut sys_kernel, 'random')
+	add_procfs_file(mut sys_random, 'boot_id', .boot_id)
 	// Fixed fallback identity policy. These informational files are read-only.
 	add_procfs_text(mut sys_kernel, 'overflowuid', '65534\n')
 	add_procfs_text(mut sys_kernel, 'overflowgid', '65534\n')
@@ -635,6 +645,7 @@ fn (this &ProcFSResource) contents() string {
 		.meminfo {
 			total_kb := memory.total_bytes() / 1024
 			free_kb := memory.free_bytes() / 1024
+			available_kb := free_kb + memory.reclaimable_bytes() / 1024
 			// Cached is the file data the page caches hold; Slab is every page
 			// the kernel heap has, the page caches' own storage included.
 			cached_kb := pagecache.resident_bytes() / 1024
@@ -646,7 +657,7 @@ fn (this &ProcFSResource) contents() string {
 			meminfo_builder.add(' kB\nMemFree:        ')
 			meminfo_builder.add_unsigned(free_kb)
 			meminfo_builder.add(' kB\nMemAvailable:   ')
-			meminfo_builder.add_unsigned(free_kb)
+			meminfo_builder.add_unsigned(if available_kb <= total_kb { available_kb } else { total_kb })
 			meminfo_builder.add(' kB\nBuffers:               0 kB\nCached:         ')
 			meminfo_builder.add_unsigned(cached_kb)
 			swap := pager.snapshot()
@@ -848,7 +859,10 @@ fn (this &ProcFSResource) contents() string {
 			return text.str()
 		}
 		.process_cgroup {
-			return process_cgroup_text(this.pid)
+			return process_cgroup_text(this.pid, false)
+		}
+		.process_cgroup_identity {
+			return process_cgroup_text(this.pid, true)
 		}
 		.environ {
 			return ''
@@ -941,6 +955,31 @@ fn (mut this ProcFSResource) poll_status(_access int) int {
 	return 0x145 // IN | OUT | RDNORM | WRNORM
 }
 
+fn read_boot_id(buf voidptr, loc u64, count u64) ?i64 {
+	mut line := [37]u8{}
+	if loc >= u64(line.len) || count == 0 { return i64(0) }
+	id := security.boot_identity() or {
+		errno.set(errno.eagain)
+		return none
+	}
+	digits := '0123456789abcdef'
+	mut at := 0
+	for index, byte in id {
+		if index == 4 || index == 6 || index == 8 || index == 10 {
+			line[at] = `-`
+			at++
+		}
+		line[at] = digits[byte >> 4]
+		line[at + 1] = digits[byte & 0x0f]
+		at += 2
+	}
+	line[at] = `\n`
+	remaining := u64(line.len) - loc
+	actual := if count < remaining { count } else { remaining }
+	unsafe { C.memcpy(buf, &line[loc], actual) }
+	return i64(actual)
+}
+
 fn (mut this ProcFSResource) read(_handle voidptr, buf voidptr, loc u64, count u64) ?i64 {
 	if stat.isdir(this.stat.mode) {
 		errno.set(errno.eisdir)
@@ -949,8 +988,14 @@ fn (mut this ProcFSResource) read(_handle voidptr, buf voidptr, loc u64, count u
 	if this.kind == .slabinfo {
 		return slabinfo_read(buf, loc, count)
 	}
+	if this.kind == .installed_slot {
+		return read_prepared_slot(buf, loc, count)
+	}
 	if this.kind == .memfd_noexec {
 		return memfd_policy_read(buf, loc, count)
+	}
+	if this.kind == .boot_id {
+		return read_boot_id(buf, loc, count)
 	}
 	if (this.kind == .allocstart || this.kind == .allocsites)
 		&& !proc.may_read_kernel_diagnostics() {
@@ -978,7 +1023,11 @@ fn (mut this ProcFSResource) read(_handle voidptr, buf voidptr, loc u64, count u
 		return this.snapshot_read(_handle, buf, loc, count)
 	}
 
-	text := this.contents()
+	text := match this.kind {
+		.task_syscall { proc.syscall_sample_text(this.pid, this.tid, this.task_sample_identity)? }
+		.task_user_stack { proc.user_stack_sample_text(this.pid, this.tid, this.task_sample_identity)? }
+		else { this.contents() }
+	}
 	// Every kind but the stored ones makes its text afresh for each read, and
 	// it is only needed until copied out.
 	defer {
@@ -990,7 +1039,7 @@ fn (mut this ProcFSResource) read(_handle voidptr, buf voidptr, loc u64, count u
 		return i64(0)
 	}
 	mut actual_count := count
-	if loc + actual_count > u64(text.len) {
+	if actual_count > u64(text.len) - loc {
 		actual_count = u64(text.len) - loc
 	}
 	unsafe { C.memcpy(buf, &u8(text.str) + loc, actual_count) }
@@ -1700,6 +1749,15 @@ fn procfs_lookup_refresh_locked(node &VFSNode, name string) {
 		procfs_refresh_named_locked(node, '')
 		return
 	}
+	if directory.pid != 0 && (name == 'syscall' || name == 'user_stack') && name in node.children {
+		child := unsafe { node.children[name] }
+		entry := unsafe { &ProcFSResource(child.resource) }
+		if entry.task_sample_identity != proc.sample_task_identity(directory.pid, directory.tid) {
+			drop_procfs_directory(mut unsafe { node }, child)
+			add_process_entry(mut unsafe { node }, directory.pid, name, false)
+		}
+		return
+	}
 	// A process directory is filled in as it is used; do that before looking
 	// at what it holds.
 	if name !in node.children {
@@ -1866,7 +1924,8 @@ fn populate_process_directory(mut node VFSNode, pid int) {
 // What /proc/<pid> and /proc/<pid>/task/<tid> both hold. A thread's
 // descriptors, namespaces and mounts are its process', since Vinix threads
 // share all three.
-const process_entry_names = ['cmdline', 'comm', 'stat', 'statm', 'status', 'io', 'cgroup', 'environ',
+
+const process_entry_names = ['cmdline', 'comm', 'stat', 'statm', 'status', 'syscall', 'user_stack', 'io', 'cgroup', 'cgroup_identity', 'environ',
 	'mountinfo', 'mounts', 'mountstats', 'maps', 'smaps', 'auxv', 'limits', 'loginuid', 'sessionid',
 	'oom_score_adj', 'uid_map', 'gid_map', 'setgroups', 'root', 'cwd', 'exe', 'fd', 'fdinfo', 'ns', 'attr']
 
@@ -1893,8 +1952,11 @@ fn add_process_entry(mut node VFSNode, pid int, name string, is_process bool) bo
 		'stat' { add_process_file(mut node, 'stat', .process_stat, pid) }
 		'statm' { add_process_file(mut node, 'statm', .statm, pid) }
 		'status' { add_process_file(mut node, 'status', .status, pid) }
+		'syscall' { add_process_file(mut node, 'syscall', .task_syscall, pid) }
+		'user_stack' { add_process_file(mut node, 'user_stack', .task_user_stack, pid) }
 		'io' { add_process_file(mut node, 'io', .process_io, pid) }
 		'cgroup' { add_process_file(mut node, 'cgroup', .process_cgroup, pid) }
+		'cgroup_identity' { add_process_file(mut node, 'cgroup_identity', .process_cgroup_identity, pid) }
 		'environ' { add_process_file(mut node, 'environ', .environ, pid) }
 		'mountinfo' { add_process_file(mut node, 'mountinfo', .mountinfo, pid) }
 		'mounts' { add_process_file(mut node, 'mounts', .mounts, pid) }
@@ -2352,6 +2414,9 @@ fn add_process_file(mut parent VFSNode, name string, kind ProcFSKind, pid int) {
 	mut pfile := new_procfs_resource(kind, stat.ifreg | 0o444, pid,
 		unsafe { &ProcFSResource(parent.resource) }.tid)
 	pfile.view = unsafe { &ProcFSResource(parent.resource) }.view
+	if kind == .task_syscall || kind == .task_user_stack {
+		pfile.task_sample_identity = proc.sample_task_identity(pid, pfile.tid)
+	}
 	node.resource = pfile.box
 	unsafe {
 		parent.children[name] = node
@@ -2464,7 +2529,10 @@ fn drop_procfs_directory(mut parent VFSNode, child &VFSNode) {
 	node.magic_target = unsafe { nil }
 	parent.children.delete(node.name)
 	unsafe {
-		if parent.resource.stat.nlink > 2 { parent.resource.stat.nlink-- }
+		if node.resource != unsafe { nil } && stat.isdir(node.resource.stat.mode)
+			&& parent.resource.stat.nlink > 2 {
+			parent.resource.stat.nlink--
+		}
 	}
 	mut node_resource := node.resource
 	if node_resource != unsafe { nil } {

@@ -1,0 +1,249 @@
+# Alpine userland provenance
+
+## Base minirootfs
+
+Both userland builders stage `/usr/share/vinix/provenance/alpine-minirootfs.json`
+from the pinned Alpine minirootfs archive. The receipt records the archive name,
+SHA-256 and public download URL, plus the installed database's package names,
+versions, architectures, declared licenses and available aports origins and
+commits. It inventories the original archive's regular files by path and SHA-256.
+The existing builders compare the archive to their SHA-256 pin before extraction,
+and the recorder checks the pin before and after reading the archive.
+[Alpine AArch64 archives](https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/aarch64/) · [Alpine x86-64 archives](https://dl-cdn.alpinelinux.org/alpine/v3.21/releases/x86_64/)
+
+The ISO manifest's `alpine_minirootfs` field binds the receipt by SHA-256.
+Its `matching_files` contains regular files whose paths and contents still
+match the base archive. The package list describes the original input and
+can include files or packages that later stages omit or replace. Links,
+the rebuilt musl loader and regenerated account files can fall outside the
+matches. The compact AArch64 desktop takes the receipt from the same base
+archive as BusyBox. A fresh AArch64 userland build adds the receipt to the
+cached base archive. Verification of earlier releases uses their existing
+manifest format with the field omitted.
+
+## Alpine APK closures
+
+The AArch64 and amd64 userland builders record the APK closures they resolve
+from Alpine for the toolchain and command-line utilities. The receipts contain
+each selected package's version, architecture, repository, archive SHA-256,
+declared license, and Alpine recipe and commit when present. They also record
+the path and SHA-256 of each regular file in the APK.
+
+| Closure | Packages requested | Receipt under `/usr/share/vinix/provenance` | Image manifest field |
+| --- | --- | --- | --- |
+| AArch64 toolchain | `build-base vim btop` | `alpine-toolchain.json` | `alpine_toolchain` |
+| amd64 toolchain | `build-base` | `alpine-toolchain.json` | `alpine_toolchain` |
+| AArch64 utilities | `zsh vim btop` | `alpine-utilities.json` | `alpine_utilities` |
+| amd64 utilities | `zsh vim btop libuuid` | `alpine-utilities.json` | `alpine_utilities` |
+
+AArch64's compact desktop takes the toolchain receipt from `alpine-devtools.tar`
+and the utilities receipt from the same sysroot as Zsh. The full AArch64
+desktop takes both through the full userland and can take the devtools archive
+as a fallback for GCC. The amd64 desktop builds its userland with the toolchain
+enabled. The userland builders emit the toolchain receipt when
+`VINIX_ALPINE_DEVTOOLS=1`.
+
+Rebuild the cached AArch64 userland with
+`./scripts/build-userland-aarch64.sh` to add both receipts to the default
+release inputs. Older build caches and published manifests still work. The
+manifest includes a field for each receipt present in the finished image.
+
+The image verifier recomputes each receipt's digest and reports regular
+files whose paths and SHA-256 match the final boot archive. The same package
+can occur in both closures. The paths omitted from a match list include files
+trimmed for image size, files replaced by overlays or the rebuilt musl loader,
+and paths stored as links. The toolchain, utilities and network tools closures
+have their own receipts. Additional overlays and upstream signature
+verification remain open. [Verify the ISO and its inventory](release-management.md#verify-an-image-and-its-inventory)
+
+## X11 and legacy GLX
+
+The X11 builder for both architectures records two sets of APK inputs under
+`/usr/share/vinix/provenance`. `alpine-x11.json` describes the main and
+community packages selected from Alpine 3.21 for the X11 build and client
+runtime. `alpine-x11-legacy-glx.json` describes the four Alpine 3.20 APKs
+selected for the legacy software GLX runtime. Each receipt keeps the exact
+archive digest, declared license, available aports metadata and regular
+payload file digests.
+
+An image that includes these receipts reports `alpine_x11` and
+`alpine_x11_legacy_glx` independently. A match requires the original regular
+path and the same contents in the final boot archive. For example, when
+the legacy runtime replaces the newer `libGL.so.1.2.0`, only the legacy APK
+matches that path. Build-only headers, pruned files, symlinks, relocated
+libraries and source-built Xorg and Vinix bridge programs may fall outside
+these matches. Upstream signature verification remains open.
+
+Rebuild the X11 layer to add the receipts to its staging directory. A compact
+AArch64 or amd64 desktop build that includes this layer copies the receipts
+with its files. For full AArch64 images, rebuild the userland with the rebuilt
+X11 layer so the full base archive carries both receipts. Earlier images and
+manifests continue to work when the fields are absent.
+
+After building the X11 layer, run the receipt and image verifier fixture.
+
+```sh
+v -cc cc -path '@vlib|@vmodules|.|build-support|tools/accounts' \
+  -o /tmp/vinix-image-manifest build-support/isoboot/imagemanifest/main.v
+v -cc cc -path '@vlib|@vmodules|build-support' \
+  run tests/iso-x11-provenance/main.v /tmp/vinix-image-manifest \
+  aarch64 build-aarch64-x11/staging /path/to/new-state
+```
+
+Use `x86_64` and `build-amd64-x11/staging` to check amd64 staging. The
+fixture embeds both receipts, `xauth` and the staged `libGL.so.1.2.0` in an
+ISO and deliberately replaces `xclock` to exercise the content check.
+
+## Ruby runtime
+
+The AArch64 Ruby builder stages `/usr/share/vinix/provenance/alpine-ruby.json`
+from the APKs selected for Ruby, Bundler, Rake and their packaged libraries.
+The receipt gives each archive's SHA-256, declared license, available aports
+metadata and regular payload file digests. When the full AArch64 userland
+merges the staged Ruby runtime, it carries this receipt with the layer.
+
+The ISO manifest's optional `alpine_ruby` field binds the receipt by SHA-256.
+It reports regular files whose final path and contents match the source APK.
+Rebuild the Ruby stage with `./scripts/build-ruby-aarch64.sh` before rebuilding
+the full userland to add the receipt. Earlier manifests and images with no
+Ruby receipt continue to verify.
+
+```sh
+v -cc cc -path '@vlib|@vmodules|.|build-support|tools/accounts' \
+  -o /tmp/vinix-image-manifest build-support/isoboot/imagemanifest/main.v
+v -cc cc -path '@vlib|@vmodules|build-support' \
+  run tests/iso-ruby-provenance/main.v /tmp/vinix-image-manifest \
+  build-aarch64-ruby/staging /path/to/new-state
+```
+
+The fixture checks the staged Ruby and Rake files against their APK entries,
+then replaces Rake in a small ISO and verifies the final match list.
+
+## Go toolchain
+
+The AArch64 Go builder stages `/usr/share/vinix/provenance/alpine-go.json`
+from the selected Go compiler, standard library and dependency APKs. The
+receipt records archive hashes, declared licenses, available aports metadata
+and regular payload file digests. The full AArch64 userland carries the receipt
+when it merges the Go stage.
+
+The ISO manifest's optional `alpine_go` field binds the receipt and lists
+regular paths whose final bytes match their source APK. Rebuild the Go stage
+before rebuilding the full userland to include the receipt. Earlier manifests
+continue to verify.
+
+```sh
+v -cc cc -path '@vlib|@vmodules|.|build-support|tools/accounts' \
+  -o /tmp/vinix-image-manifest build-support/isoboot/imagemanifest/main.v
+v -cc cc -path '@vlib|@vmodules|build-support' \
+  run tests/iso-go-provenance/main.v /tmp/vinix-image-manifest \
+  build-aarch64-go/staging /path/to/new-state
+```
+
+The fixture checks the staged `go` and `gofmt` binaries against their APK,
+then replaces `gofmt` in a small ISO and checks the final match list.
+
+## Verification
+
+Both userland build scripts completed with development tools enabled. The
+AArch64 run disabled the optional runtime overlays. The builds used source
+revision `b7a4e80873d09b6a1d030938a2350534a82dec16` with the provenance
+changes in this commit applied. The archived and staged receipts were
+byte-identical.
+
+The image manifest tool recorded and verified ISO fixtures containing
+7,324 AArch64 and 7,206 x86_64 initramfs entries from those builds. The
+fixtures omitted the bundled Codex payload. Repeating each capture returned
+the same bytes, including both receipt digests. Both manifests matched
+`make` and `btop` from the APK payloads. A compact AArch64 fixture also
+verified 898 entries, matched GCC and Zsh, and excluded the overwritten
+`make` and omitted Vim and `btop` paths from its match lists.
+
+The V receipt and image manifest tests passed. The verifier accepted two
+manifests from earlier release builds and two earlier network-only fixture
+manifests without regeneration. This qualification covered archive assembly
+and ISO inventory verification.
+
+The complete retained evidence is at
+`~/.local/state/vinix/section18-alpine-userland.Pi9tSd`. The adjacent
+`section18-alpine-userland.Pi9tSd.inventory.json` was recorded and verified
+with `tests/packages/wine-workspace-archive.v`. Its SHA-256 is
+`33a80a5939dbcc24605bd84e1004b1a7d2ab9bdd0d216d2c874aef3b4febaf60`.
+
+### Base minirootfs verification
+
+The recorder checked the existing 3.21.7 archive pin for each architecture
+and recorded 15 installed packages and 88 regular paths in each receipt.
+The ISO fixture for each architecture verified an unchanged BusyBox binary
+and excluded the account file replaced by the fixture and the shell alias.
+The earlier compact AArch64 fixture also verified with its original manifest.
+Focused unit tests refused modified archive bytes, malformed metadata,
+duplicate regular paths and architecture mismatches. The ISO checks used small
+fixture images containing files from the real archives.
+
+The fixture runs used source revision `715e1a4c2` with the minirootfs patch
+applied. The source patch, pinned archives, fixture images and manifests,
+and verification logs are in
+`~/.local/state/vinix/section18-alpine-minirootfs.GD7rr9`. The verified adjacent
+`.inventory.json` has SHA-256
+`ca72e318d4df8f99243c7479d567567a6430892749ffb70a20764ee23ecd9bfd`.
+
+### X11 verification
+
+Both production X11 builders completed in isolated staging directories with
+revision `2ee9e6dc4`'s changes. Each architecture staged receipts for 123
+Alpine 3.21 packages and four Alpine 3.20 packages. Replaying receipt capture
+from the retained selections and APKs produced identical receipt bytes.
+
+Both small ISO fixtures verified from revision `2ee9e6dc4`. Their manifests
+matched `xauth` to Alpine 3.21, matched `libGL.so.1.2.0` to Alpine 3.20, and
+excluded the replaced `xclock` and the newer `libGL.so.1.2.0`. Repeating
+manifest capture gave identical bytes. Three V test files passed. Earlier
+manifests for the 898-entry AArch64 and 7,206-entry x86-64 image fixtures
+also verified unchanged.
+
+The retained evidence is at `~/.local/state/vinix/section18-x11-provenance.Ov2AWn`.
+It includes the selected archives, receipts, test ISOs, source patch and
+build logs. Its verified adjacent `.inventory.json` has SHA-256
+`bf26c9f7350422d4d32e617c692d9de830e49b0adb8dbfc24302450a8a268902`.
+
+### Ruby runtime verification
+
+The production Ruby staging script from `e583dc83f` recorded 17 cached
+Alpine 3.21 APKs for AArch64. Replaying receipt capture from those selected
+archives produced identical receipt bytes. The fixture matched both staged
+executables, then verified an ISO containing the original Ruby binary and
+a replaced Rake. The final match list included Ruby and omitted Rake.
+Repeated manifest capture returned identical bytes.
+
+Three V test files passed. The previous 898-entry AArch64 and 7,206-entry
+x86-64 image fixture manifests also verified unchanged. This qualification
+covered the Ruby staging script and a small ISO fixture. A production
+desktop ISO rebuild remains open.
+
+The complete stage, selected APKs, fixture ISO, source patch and logs are
+under `~/.local/state/vinix/section18-ruby-provenance`. The retained
+`ruby-overlay-proof.tar.gz` matched its original workspace and has SHA-256
+`91fca1cd908e6d38b5e4d8ee04b0778f30eb05d85cc4a01583f5289be82050e8`.
+Its verified adjacent inventory receipt has SHA-256
+`17ce6bc51157c9a0f0f44313abf1480b025b6274758e6deeb939b19e6db52cb9`.
+
+### Go toolchain verification
+
+The production AArch64 builder at `22e08bf16` staged Go 1.23.9 and recorded
+nine selected Alpine v3.21 APKs. Replaying the receipt from those archives
+produced identical bytes. The three-entry ISO fixture matched the original
+`go` binary to its APK, omitted the altered `gofmt` from its match list, and
+produced identical manifest bytes on consecutive captures.
+
+Three V test files passed. Earlier 898-entry AArch64 and 7,206-entry x86-64
+fixture manifests also verified. The run qualifies Go staging and the small
+ISO used for the manifest check.
+
+The complete stage, APKs, fixture ISO, source patch and logs are in
+`~/.local/state/vinix/section18-go-provenance/go-overlay-proof.tar.zst`.
+The restored workspace matched all 5,997 paths, file bytes, types, modes,
+link targets, and the `ld.gold` hard-link group. The archive has SHA-256
+`2291e9fb609cf1d21d1c76c1b44c9e0349c23bfe3f0189949c8011aef5c33e87`.
+The verified adjacent inventory receipt has SHA-256
+`d8cc5a6a5f8957e41d8547339ebe57948cb629ef1a045990190f54d530782548`.

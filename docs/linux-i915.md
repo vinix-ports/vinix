@@ -1,8 +1,9 @@
 # Linux i915 compatibility layer
 
-**Status: initial kernel API support, not a working Intel graphics driver.**
-Vinix does not yet compile, link or bind the complete Linux i915 driver.
-The existing firmware framebuffer remains the display backend.
+**Status: LinuxKPI bring-up.** The opt-in x86-64 kernel links with selected
+upstream i915 components. The full driver syntax audit passes 11 of 269
+translation units. The Tiger Lake device remains unbound and Vinix uses the
+firmware framebuffer for display.
 
 The initial hardware target is the Tiger Lake-LP GT2 GPU in the Core
 i5-1135G7. The current PCI filter accepts only `8086:9a49`, with a display
@@ -821,6 +822,90 @@ incomplete.
 
 ## Verification
 
+The 2026-12-01 build used `0ecab55c7a6c96f6f7a46b4a1dd733e76ffcc4f3` with the
+LinuxKPI changes in this commit. Both x86-64 kernel profiles linked. The
+generated-header check passed GNU99 and GNU11 in both profiles. It compared
+the `fcntl.h` and `bpf_perf_event.h` forwarders with the original Kbuild
+output and checked the native `off_t` definition.
+
+The complete audit verified all 7,668 imported files and improved from 6 to
+11 passing i915 units. First errors in the 258 other units were
+`preempt_fold_need_resched` (176), missing `task_struct.mm` (47), missing
+`MAX_RT_PRIO` (34), and an incomplete `entry_stack_page` (1). The retained
+bundle is `/Users/alex/.local/state/vinix/i915-20261201.c6GOQ9/audit-bundle.tar.gz`
+with SHA256 `b7e5b273f2a6f154eee499bd8a47b63d3f06836bb9522d1d99b6cebb246937a7`.
+
+The four-CPU diagnostic QEMU run passed every required serial check, including
+the IRQ-work and i915 software-fence page and live-heap equalities. The
+production kernel reached the userland test and printed `LINUXKPI GUEST: PASS`.
+Its runner timed out waiting for kernel diagnostic messages suppressed by the
+production profile. The audit-generation tests passed. The broader host suite
+verified the V core's allocator imports and stopped at the overflow-policy
+probe, where included headers failed to compile on Darwin.
+
+The retained build and guest bundle is
+`/Users/alex/.local/state/vinix/i915-20261201.c6GOQ9/validation-bundle.tar.gz`
+with SHA256 `679b019322b8f72937eb6845702d2f4b717832e2f12e5152cfaf91c223a0c368`.
+
+### Scheduler and x86 headers, 2026-12-02
+
+LinuxKPI now queries actual native task placement, CPU capacity, configured and
+inherited real-time priority, and pending reschedules. `task_cpu()` reports the
+running CPU or the latest run-queue assignment for a retained off-CPU task.
+The original x86 FS-base helpers use the native MSR backend when CR4 leaves
+FSGSBASE disabled. The task fixture checks CPU identity after wakeup, queries
+retained exited tasks, and reads and rewrites the existing FS base.
+
+The generated pinned `asm/elf.h` and `linux/mm.h` retain the original type and
+macro definitions. They leave `elf_common_init()` and `vma_is_foreign()` as
+external declarations, pending task ELF state and address-space ownership.
+The original spinlock cleanup guards route through the native spinlock and IRQ
+save/restore operations. Linux idle polling and RT-mutex support still need
+their own bindings.
+
+The audit verified all 7,668 upstream files. It still passes 11 of 269 i915
+units. The first diagnostics are `task_nice` (234),
+`hypervisor_cpuid_base` (22), `entry_stack_page` (1), and `u_int` (1).
+Additional diagnostics identify Linux task policy and credential dependencies.
+The scheduler/MM generator regression passed 18 rejection controls and
+verified the ten unresolved scheduler/MM symbols under GNU99 and GNU11.
+The retained audit and host check bundle is
+`/Users/alex/.local/state/vinix/i915-20261202.TdLhv4/audit-bundle.tar.gz`
+with SHA256 `3f0c8c1b2d41de209af8bd588b9fa9fe8c1546507b8c6d651ce09a799860c728`.
+
+The diagnostic x86-64 kernel built from `fab0c9b73822e7f0ce03a00da289cc1da6d2adb6`
+with this change passes the full four-CPU LinuxKPI QEMU suite. It verifies
+the scheduler and FS-base checks, 70 retained exited tasks with no pages
+retained, and preservation of a pending reschedule. The retained kernel,
+build and guest evidence is in
+`/Users/alex/.local/state/vinix/i915-20261202.TdLhv4/validation-bundle.tar.gz`
+with SHA256 `7ffc8686212e1959f18ae2fb55518e8f7ea5bf1c952355b6fe78e7b5dc930819`.
+
+### Task nice and I/O priority, 2026-12-02
+
+`task_nice()` reads the native task's signed nice value. User tasks and
+kernel workers own that value before publication, so the read uses the pinned
+thread through exit. The original `task_nice_ioprio()` uses it as its input.
+The generated `linux/ioprio.h` routes `task_nice_ioclass()` through Vinix's
+ordinary, idle and real-time I/O class mapping using an atomic policy snapshot.
+The x86 processor header imports the original CPUID helpers.
+
+The full syntax audit again verified all 7,668 upstream files and passes 11
+of 269 i915 units. The first diagnostics are the missing task credential
+view (235), x86 boot CPU data (22), and entry stack record (1). The audit
+bundle is `/Users/alex/.local/state/vinix/i915-20261202.TdLhv4/priority-audit-bundle.tar.gz`
+with SHA256 `c7f7d59fd69137bc527004e21d96e9d8aed2e70ed4880a070836a52e40458935`.
+
+The x86-64 diagnostic kernel built from `fab0c9b73822e7f0ce03a00da289cc1da6d2adb6`
+with the scheduler and priority overlays passes the full four-CPU QEMU suite.
+The task fixture checks alternating nice values of −10 and +10 on 70 workers
+after wakeup and after exit. It checks conversion to I/O priority on live
+workers and the best-effort class in both states. The scheduler/MM generator
+regression also passes all 18 rejection controls. The retained kernel, source
+checksums, build and test evidence is in
+`/Users/alex/.local/state/vinix/i915-20261202.TdLhv4/priority-validation-bundle.tar.gz`
+with SHA256 `e97d9da63871f7fc5a6a215cefc7ebeb5929e275c4209fa14282d1ce68f2927a`.
+
 ```sh
 tests/linuxkpi/run.sh
 sh build-support/run-v-tool.sh tests/linuxkpi/nocache.v
@@ -837,12 +922,12 @@ sh build-support/run-v-tool.sh tests/linuxkpi/pagefault.v
 sh build-support/run-v-tool.sh tests/linuxkpi/irq_context.v
 sh build-support/run-v-tool.sh tests/linuxkpi/uaccess.v
 sh build-support/run-v-tool.sh tests/linuxkpi/bounds_generation.v
-python3 tests/linuxkpi/audit_generation_test.py
-python3 kernel/linuxkpi/audit.py
-python3 tests/linuxkpi/run_vm.py \
+tests/linuxkpi/audit_generation_test
+build-support/run-v-tool.sh tests/linuxkpi/audit_full.v --keep-dir /tmp/vinix-i915-audit
+tests/linuxkpi/run_vm \
     --kernel build-amd64-kernel/bin/vinix \
     --state-dir /tmp/vinix-linuxkpi-guest
-python3 tests/linuxkpi/run_vm.py \
+tests/linuxkpi/run_vm \
     --kernel build-amd64-kernel/bin/vinix \
     --cpu max,hypervisor=off --state-dir /tmp/vinix-linuxkpi-guest-sse
 ```

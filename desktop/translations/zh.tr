@@ -2053,6 +2053,9 @@ activity.energy.battery
 activity.energy.current
 电流：{0} A
 -----
+activity.energy.package_power
+CPU 封装功率 (RAPL)：{0}
+-----
 activity.energy.power
 电池功率：{0} W
 -----
@@ -2320,6 +2323,33 @@ activity.view.resources
 activity.view.startup
 启动项
 -----
+activity.view.groups
+分组
+-----
+activity.groups.scope
+GPU 时间按采样成员统计
+-----
+activity.groups.skipped
+跳过的进程：{0}
+-----
+activity.groups.live_count
+直接 / 子树
+-----
+activity.groups.sampled_count
+采样进程
+-----
+activity.groups.rss
+采样 RSS
+-----
+activity.groups.live_memory
+已计量内存
+-----
+activity.groups.live_cpu
+组 CPU 时间
+-----
+activity.groups.sampled_cpu
+采样 CPU 时间
+-----
 activity.startup.launch_ms
 {0} 毫秒
 -----
@@ -2374,6 +2404,33 @@ activity.inspector.io.unavailable
 activity.inspector.io.unknown
 未知
 -----
+activity.inspector.diagnostics
+历史记录
+-----
+activity.inspector.resource_group
+资源组：{0}
+-----
+activity.inspector.exited
+进程已退出。活动监视器显示保留的数据。
+-----
+activity.inspector.history
+最近的活动数据
+-----
+activity.inspector.history_time
+开始监视后 {0}
+-----
+activity.inspector.history_usage
+CPU 时间 {0} · GPU 时间 {1} · 内存 {2}
+-----
+activity.inspector.final_usage
+退出时 · CPU 时间 {0} · GPU 时间 {1} · 最大内存 {2}
+-----
+activity.inspector.history_counters
+接收 {0} B · 发送 {1} B · 事件恢复 {2}
+-----
+activity.inspector.idle_dispatches
+空闲后调度 {0} 次
+-----
 activity.search.done
 关闭搜索
 -----
@@ -2400,6 +2457,15 @@ activity.history.clear
 -----
 activity.history.cleared
 资源历史记录已清除
+-----
+activity.history.keep
+保留资源历史
+-----
+activity.history.stop
+停止保留历史
+-----
+activity.history.unavailable
+私人资源历史不可用
 -----
 activity.filter.inactive
 非活动进程
@@ -5102,3 +5168,132 @@ settings.pointer.failed
 -----
 settings.pointer.restart
 重新启动桌面后即可更改指针速度。
+-----
+tray.share.title
+屏幕查看
+-----
+tray.share.active_short
+屏幕查看中
+-----
+tray.share.description
+允许一位观看者查看桌面。
+-----
+tray.share.invite
+等待 SSH 连接
+-----
+tray.share.waiting
+正在等待 SSH 连接。
+-----
+tray.share.cancel
+取消等待
+-----
+tray.share.viewer
+有观看者以此账户连接。
+-----
+tray.share.confirm
+允许此连接查看屏幕？
+-----
+tray.share.approve
+允许查看
+-----
+tray.share.deny
+拒绝
+-----
+tray.share.active
+此连接只能查看屏幕。
+-----
+tray.share.stop
+停止屏幕查看
+-----
+tray.share.failed
+无法打开屏幕查看套接字。
+-----
+tray.share.control
+允许操控
+-----
+tray.share.control_active
+观看者可以操作键盘和指针。
+-----
+tray.share.control_short
+操控中
+-----
+tray.share.text.send
+发送剪贴板文本
+-----
+tray.share.text.receive
+接收观看者的文本
+-----
+tray.share.text.discard
+丢弃观看者的文本
+-----
+tray.share.text.copy
+复制观看者的文本
+-----
+tray.share.text.waiting
+正在等待观看者发送文本。
+-----
+tray.share.text.failed
+无法传输剪贴板文本。
+-----
+tray.share.file.offer
+提供文件
+-----
+tray.share.file.cancel
+取消文件发送
+-----
+tray.share.file.waiting
+等待下载。
+-----
+tray.share.file.sending
+正在发送文件…
+-----
+tray.share.file.complete
+文件已发送。
+-----
+tray.share.file.failed
+文件传输失败。
+-----
+tray.share.file.invalid
+请选择不超过 8 MiB 的普通文件。
+-----
+tray.share.upload.receive
+接收文件
+-----
+tray.share.upload.cancel
+取消接收文件
+-----
+tray.share.upload.waiting
+正在等待查看者发送文件。
+-----
+tray.share.upload.ready
+文件已就绪，可以保存。
+-----
+tray.share.upload.save
+保存收到的文件
+-----
+tray.share.upload.invalid
+请选择文件夹和新文件名。
+-----
+tray.share.upload.failed
+文件上传失败或已超时。
+-----
+tray.share.upload.saved
+收到的文件已保存。
+-----
+tray.share.audio.allow
+允许播放一段声音
+-----
+tray.share.audio.cancel
+取消播放声音
+-----
+tray.share.audio.waiting
+正在等待查看者发送声音。
+-----
+tray.share.audio.playing
+正在播放查看者的声音。
+-----
+tray.share.audio.complete
+声音已播放。
+-----
+tray.share.audio.failed
+播放失败或已超时。

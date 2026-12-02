@@ -104,12 +104,20 @@ LDFLAGS :=
 LD_X86_64 ?=
 
 # LLD can shuffle the generated C object's individual function sections.
-# Seed zero asks LLD for a fresh random seed; a positive seed reproduces an
-# exact layout for debugging. Native compiler-driver links remain compatible.
+# Use a fixed layout when the build supplies a source date. Seed zero asks
+# LLD for a fresh random seed in ordinary builds.
 KERNEL_LINK_RANDOMIZE ?= 1
-KERNEL_LINK_SEED ?= 0
+KERNEL_LINK_SEED ?= $(if $(strip $(SOURCE_DATE_EPOCH)),1,0)
 ifneq ($(filter $(KERNEL_LINK_RANDOMIZE),0 1),$(KERNEL_LINK_RANDOMIZE))
     $(error KERNEL_LINK_RANDOMIZE must be 0 or 1)
+endif
+
+# Retain debug information and give it a stable source root. The same
+# compiler flags reach the C compiler runtime's recursive build.
+ifneq ($(strip $(SOURCE_DATE_EPOCH)),)
+    override CFLAGS += "-ffile-prefix-map=$(CURDIR)=/usr/src/vinix/kernel"
+    KERNEL_C_NORMALIZER := ../build-support/kernel-reproducibility/normalize.v
+    KERNEL_C_NORMALIZER_DEPS := $(KERNEL_C_NORMALIZER) ../build-support/run-v-tool.sh ../build-support/find-v.sh
 endif
 
 PROD :=
@@ -318,7 +326,8 @@ ifeq ($(LINUXKPI),1)
     # Match the generator's resolved -MQ target, including macOS /tmp aliases.
     LINUXKPI_BOUNDS_HEADER := $(realpath $(CURDIR))/obj/linuxkpi/include/generated/bounds.h
     LINUXKPI_SCHED_MM_HEADER := obj/linuxkpi/include/linux/sched/mm.h
-    LINUXKPI_GENERATED_HEADERS := $(LINUXKPI_ABI_HEADERS) $(LINUXKPI_SCHED_MM_HEADER) $(LINUXKPI_BOUNDS_HEADER)
+    LINUXKPI_DRIVER_HEADERS := obj/linuxkpi/include/asm/elf.h obj/linuxkpi/include/linux/mm.h obj/linuxkpi/include/linux/ioprio.h
+    LINUXKPI_GENERATED_HEADERS := $(LINUXKPI_ABI_HEADERS) $(LINUXKPI_SCHED_MM_HEADER) $(LINUXKPI_DRIVER_HEADERS) $(LINUXKPI_BOUNDS_HEADER)
     LINUXKPI_FIXTURES := cachefixture i915policyfixture pciconfigfixture runtimefixture taskfixture timefixture timerfixture syncfixture rwsemfixture conststringfixture kasprintffixture wwfixture iofixture seqfixture srcufixture workerfixture workfixture usleepfixture waitbitfixture printkfixture smpfixture workirqfixture rcufixture rcufreefixture irqworkfixture dmafencefixture fencecontainerfixture resvfixture swfencefixture cpubugfixture migrationfixture tscfixture aggregatefixture
     LINUXKPI_FIXTURE_C := $(addprefix obj/linuxkpi/,$(addsuffix .c,$(LINUXKPI_FIXTURES)))
     LINUXKPI_FIXTURE_OBJ := $(LINUXKPI_FIXTURE_C:.c=.o)
@@ -407,6 +416,19 @@ override HEADER_DEPS := $(addprefix obj/c/,$(CFILES:.c=.c.d)) $(addprefix obj/as
 all: bin/$(OUTPUT)
 $(LINUXKPI_COBJ): $(V_CONFIG_STAMP)
 
+# A source date changes compiler and linker inputs even when the source
+# timestamps stay fixed. GNU Make 3.81 only observes whole seconds, so a
+# replacement stamp needs to be newer than objects from the previous build.
+.PHONY: kernel-source-date
+obj/.kernel-source-date: kernel-source-date
+	@mkdir -p obj
+	@printf '%s\n' "$$SOURCE_DATE_EPOCH" > $@.tmp
+	@if cmp -s $@.tmp $@; then \
+		rm -f $@.tmp; \
+	else \
+		sleep 1 && touch $@.tmp && mv -f $@.tmp $@; \
+	fi
+
 ifeq ($(ACPI_SYNC_TEST),1)
 ACPI_SYNC_V_ARCH := $(if $(filter aarch64,$(ARCH)),arm64,amd64)
 obj/acpi-sync/native.c: ../tests/acpi-sync/nativefixture/core.v ../tests/acpi-sync/native-abi.h ../tests/acpi-sync/compile-v-native ../tests/acpi-sync/compile-v-native.v ../tests/apple-protocols/fixturecompiler/controller.v ../tests/linuxkpi/hosttest/module.v $(V_CONFIG_STAMP)
@@ -434,6 +456,7 @@ $(LINUXKPI_COBJ) $(LINUXKPI_OBJ) obj/linuxkpi/exchange128core.o obj/blob.c.o: $(
 LINUXKPI_V_TOOL_HELPERS := $(wildcard ../tests/linuxkpi/hosttest/*.v ../tests/linuxkpi/hosttest/*.h) ../build-support/run-v-tool.sh ../build-support/find-v.sh
 LINUXKPI_ABI_GENERATOR := ../tests/linuxkpi/generate_abi.v $(LINUXKPI_V_TOOL_HELPERS)
 LINUXKPI_BOUNDS_GENERATOR := ../tests/linuxkpi/generate_bounds.v $(LINUXKPI_V_TOOL_HELPERS)
+LINUXKPI_DRIVER_HEADER_GENERATOR := ../tests/linuxkpi/generate_driver_header.v $(LINUXKPI_V_TOOL_HELPERS) linuxkpi/upstream.json GNUmakefile
 
 obj/linuxkpi/include/vinix/spinlock_adapters.h: linuxkpi/abi/spinlock.json $(LINUXKPI_ABI_GENERATOR) linuxkpi/headercore/primitive.v
 	V="$(V)" sh ../build-support/run-v-tool.sh ../tests/linuxkpi/generate_abi.v $< $@
@@ -453,6 +476,18 @@ obj/linuxkpi/include/linux/sched/mm.h: $(LINUXKPI_SOURCE_DIR)/include/linux/sche
 # generator changed but its pinned output bytes remained identical.
 	touch $@
 
+obj/linuxkpi/include/asm/elf.h: $(LINUXKPI_SOURCE_DIR)/arch/x86/include/asm/elf.h $(LINUXKPI_DRIVER_HEADER_GENERATOR)
+	V="$(V)" sh ../build-support/run-v-tool.sh ../tests/linuxkpi/generate_driver_header.v elf $< $@
+	touch $@
+
+obj/linuxkpi/include/linux/mm.h: $(LINUXKPI_SOURCE_DIR)/include/linux/mm.h $(LINUXKPI_DRIVER_HEADER_GENERATOR)
+	V="$(V)" sh ../build-support/run-v-tool.sh ../tests/linuxkpi/generate_driver_header.v mm $< $@
+	touch $@
+
+obj/linuxkpi/include/linux/ioprio.h: $(LINUXKPI_SOURCE_DIR)/include/linux/ioprio.h $(LINUXKPI_DRIVER_HEADER_GENERATOR)
+	V="$(V)" sh ../build-support/run-v-tool.sh ../tests/linuxkpi/generate_driver_header.v ioprio $< $@
+	touch $@
+
 # Compiler-derived bounds use the actual native MMU/config/header profile.
 # Reevaluate the command stamp on every invocation, preserving its timestamp
 # when flags are unchanged. Header dependencies include all discovered inputs.
@@ -460,7 +495,7 @@ obj/linuxkpi/include/linux/sched/mm.h: $(LINUXKPI_SOURCE_DIR)/include/linux/sche
 obj/linuxkpi/.bounds-command: linuxkpi-bounds-command
 	V="$(V)" sh ../build-support/run-v-tool.sh ../tests/linuxkpi/generate_bounds.v --source-dir "$(LINUXKPI_SOURCE_DIR)" --archive "$(LINUXKPI_ARCHIVE)" --command-stamp $@ --cc "$(CC)" -- $(CFLAGS) $(CPPFLAGS) $(LINUXKPI_CPPFLAGS) -std=gnu11
 
-$(LINUXKPI_BOUNDS_HEADER): $(LINUXKPI_ABI_HEADERS) $(LINUXKPI_SCHED_MM_HEADER) obj/linuxkpi/.bounds-command $(LINUXKPI_BOUNDS_GENERATOR) linuxkpi/upstream.json linuxkpi/include/generated/autoconf.h $(LINUXKPI_ARCHIVE) GNUmakefile $(V_CONFIG_STAMP)
+$(LINUXKPI_BOUNDS_HEADER): $(LINUXKPI_ABI_HEADERS) $(LINUXKPI_SCHED_MM_HEADER) $(LINUXKPI_DRIVER_HEADERS) obj/linuxkpi/.bounds-command $(LINUXKPI_BOUNDS_GENERATOR) linuxkpi/upstream.json linuxkpi/include/generated/autoconf.h $(LINUXKPI_ARCHIVE) GNUmakefile $(V_CONFIG_STAMP)
 	V="$(V)" sh ../build-support/run-v-tool.sh ../tests/linuxkpi/generate_bounds.v --source-dir "$(LINUXKPI_SOURCE_DIR)" --archive "$(LINUXKPI_ARCHIVE)" --output $@ --cc "$(CC)" -- $(CFLAGS) $(CPPFLAGS) $(LINUXKPI_CPPFLAGS) -std=gnu11
 # Native consumers must recompile after a compiler/config change even when
 # numeric bounds are equal. Mark successful validation newer than its inputs;
@@ -593,7 +628,7 @@ obj/nanoprintf.o: c/nanoprintf.h GNUmakefile
 		-DNANOPRINTF_USE_BINARY_FORMAT_SPECIFIERS=1 \
 		-DNANOPRINTF_USE_WRITEBACK_FORMAT_SPECIFIERS=1 -c $< -o $@
 
-obj/blob.c.o: GNUmakefile $(VFILES) $(V_CONFIG_STAMP)
+obj/blob.c.o: GNUmakefile $(VFILES) $(V_CONFIG_STAMP) $(KERNEL_C_NORMALIZER_DEPS)
 	mkdir -p "$$(dirname $@)"
 	rm -rf obj/vsrc
 	for f in $(VFILES); do mkdir -p "obj/vsrc/$$(dirname $$f)" && ln -sf "$(CURDIR)/$$f" "obj/vsrc/$$f"; done
@@ -604,7 +639,12 @@ obj/blob.c.o: GNUmakefile $(VFILES) $(V_CONFIG_STAMP)
 	cp v.mod obj/vsrc/v.mod
 	$(V) $(VFLAGS) -o obj/blob.c obj/vsrc
 	sed 's/call 0(/call *(/g;/Wimplicit-function-declaration/d' < obj/blob.c > obj/blob.c.tmp
+ifneq ($(KERNEL_C_NORMALIZER),)
+	V="$(V)" sh ../build-support/run-v-tool.sh $(KERNEL_C_NORMALIZER) obj/blob.c.tmp obj/blob.c
+	rm -f obj/blob.c.tmp
+else
 	mv obj/blob.c.tmp obj/blob.c
+endif
 	$(CC) $(CFLAGS) $(CPPFLAGS) -DVINIX_V_RUNTIME -w -c obj/blob.c -o $@
 
 # Compilation rules for *.c files.
@@ -616,6 +656,11 @@ obj/c/%.c.o: c/%.c GNUmakefile
 obj/asm/%.S.o: asm/%.S GNUmakefile
 	mkdir -p "$$(dirname $@)"
 	$(CC) $(CFLAGS) $(CPPFLAGS) -c $< -o $@
+
+$(OBJ) obj/blob.c.o cc-runtime-$(ARCH)/cc-runtime.a: obj/.kernel-source-date
+ifeq ($(ARCH),x86_64)
+obj/heap_benchmark.c: obj/.kernel-source-date
+endif
 
 # Remove object files and the final executable.
 .PHONY: clean

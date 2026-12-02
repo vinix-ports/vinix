@@ -8,11 +8,14 @@ fn C.vinix_heap_end() u64
 fn test_activity_resource_graphs_release_frame_text_and_arrays() {
 	mut resources := ActivityResources{
 		cpu_count: 8
-		memory_total: 256_000_000
-		memory_free: 128_000_000
-		memory_cached: 12_000_000
-		memory_slab: 8_000_000
-		pressure: 1
+		memory: ActivityMemory{
+			total: 256_000_000
+			free: 116_000_000
+			available: 128_000_000
+			cached: 12_000_000
+			slab: 8_000_000
+			pressure: 1
+		}
 		io_available: true
 		previous_io: [u64(200_000), 123_000, 125_000, 63_000]!
 	}
@@ -40,6 +43,35 @@ fn test_activity_resource_graphs_release_frame_text_and_arrays() {
 	}
 	live := C.vinix_heap_end()
 	assert live == 0, 'resource panes retained ${live} bytes'
+}
+
+fn test_activity_memory_summary_and_graph_share_the_available_based_sample() {
+	header := ActivityTable{total_memory: 128 * 1024 * 1024, free_memory: 32 * 1024 * 1024}
+	meminfo := 'MemTotal: 262144 kB\nMemFree: 32768 kB\nMemAvailable: 196608 kB\nCached: 180224 kB\nSlab: 8192 kB\nVinixMemoryPressure: 1\n'
+	mut monitor := ActivityMonitor{
+		memory: activity_memory_snapshot(meminfo, &header)
+		sampled_ns: 1_000_000_000
+		process_total: 3
+	}
+	defer { monitor.free_rows() }
+	monitor.update_summary()
+	assert monitor.summary.starts_with('3 processes   64 MB of 256 MB used')
+	mut resources := ActivityResources{}
+	resources.sample(&monitor)
+	assert resources.memory_history.available()
+	assert resources.memory_history.latest() == 25
+	assert resources.memory.free == 32 * 1024 * 1024
+	assert resources.memory.cached == 176 * 1024 * 1024
+	assert resources.memory.slab == 8 * 1024 * 1024
+	assert resources.memory.pressure == 1
+}
+
+fn test_activity_memory_handles_missing_and_invalid_available_values() {
+	header := ActivityTable{total_memory: 1024 * 1024, free_memory: 512 * 1024}
+	assert activity_memory_snapshot('', &header).used() == 512 * 1024
+	assert activity_memory_snapshot('Cached: 128 kB\n', &header).used() == 384 * 1024
+	assert activity_memory_snapshot('MemAvailable: 2000 kB\n', &header).used() == 512 * 1024
+	assert activity_memory_snapshot('MemAvailable: 0 kB\nCached: 128 kB\n', &header).used() == 1024 * 1024
 }
 
 fn test_activity_energy_graphs_release_frame_text_and_arrays() {
@@ -84,8 +116,10 @@ fn test_activity_many_core_tall_panes_keep_pool_buffer_owned() {
 	}
 }
 
-fn activity_startup_heap_model() ActivityStartup {
-	mut model := ActivityStartup{ loaded: true, language: desktop_language, home: '/tmp'.clone() }
+fn activity_startup_heap_model() &ActivityStartup {
+	// Keep one owned model across initialization and drawing. V promotes both
+	// mutable locals when the helper returns the model by value.
+	mut model := &ActivityStartup{ loaded: true, language: desktop_language, home: '/tmp'.clone() }
 	for index in 0 .. available_apps.len {
 		number := index.str()
 		model.actions[index] = 'activity.startup.toggle.${number}'
@@ -107,6 +141,7 @@ fn test_activity_startup_full_catalog_model_and_last_rows_release_owned_memory()
 		}
 	}
 	warm.free()
+	unsafe { free(warm) }
 	C.vinix_heap_begin()
 	for _ in 0 .. 50 {
 		mut model := activity_startup_heap_model()
@@ -118,6 +153,7 @@ fn test_activity_startup_full_catalog_model_and_last_rows_release_owned_memory()
 		}
 		model.free()
 		model.free()
+		unsafe { free(model) }
 	}
 	assert C.vinix_heap_end() == 0
 }

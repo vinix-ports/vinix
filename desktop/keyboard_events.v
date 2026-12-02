@@ -10,14 +10,14 @@ fn (d &Desktop) focused_kitty_window() bool {
 	return false
 }
 
-fn (mut d Desktop) send_physical_framebuffer_key(id int, key int, modifiers int, value int, text string) bool {
+fn (mut d Desktop) send_framebuffer_key(id int, key int, modifiers int, value int, layout KeyboardLayout, text string) bool {
 	index := d.window_index(id) or { return false }
 	slot := d.windows[index].app_index
 	if slot < 0 { return false }
 	mut app := d.apps[slot]
 	if mut app is FramebufferApp {
 		if app.features & windowfb.kitty_keyboard == 0 { return false }
-		encoded := kitty_key(key, modifiers, value, d.settings.keyboard_layout, text)
+		encoded := kitty_key(key, modifiers, value, layout, text)
 		if encoded.length == 0 { return false }
 		app.emit(.keys, 0, 0, 0, unsafe { tos(&encoded.bytes[0], encoded.length) })
 		return true
@@ -93,6 +93,16 @@ fn (mut d Desktop) pump_physical_key(mut keyboard Keyboard, key int, value int) 
 		keyboard.owners[key] = 0
 		return
 	}
+	// Super+L (Linux KEY_L) hands the seat back to the password greeter.
+	if effective == 38 && mods & 63 == 8 && desktop_managed_session {
+		if value == 1 {
+			d.switch_login_user()
+			keyboard.held = [256]bool{}
+			keyboard.aliases = [256]int{}
+			keyboard.owners = [256]int{}
+		}
+		return
+	}
 	// Linux KEY_W with Command uses the desktop's plain CSI-u shortcut.
 	// Ignore auto-repeat so holding the chord cannot close the next window.
 	if effective == 17 && mods & 63 == 8 && value != 0 {
@@ -107,7 +117,7 @@ fn (mut d Desktop) pump_physical_key(mut keyboard Keyboard, key int, value int) 
 			d.pump_key_text(keyboard.fd, unsafe { tos(&legacy.bytes[0], legacy.length).clone() }, -1, 0, value)
 		}
 		if keyboard.owners[key] != 0 {
-			d.send_physical_framebuffer_key(keyboard.owners[key], effective, mods, value, '')
+			d.send_framebuffer_key(keyboard.owners[key], effective, mods, value, d.settings.keyboard_layout, '')
 		}
 		keyboard.owners[key] = 0
 		keyboard.aliases[key] = 0
@@ -115,7 +125,7 @@ fn (mut d Desktop) pump_physical_key(mut keyboard Keyboard, key int, value int) 
 	}
 	if value == 2 && keyboard.owners[key] != 0 && keyboard.owners[key] != d.focus { return }
 	if legacy.length == 0 {
-		if !d.start_menu_open && d.send_physical_framebuffer_key(d.focus, effective, mods, value, '') {
+		if !d.start_menu_open && d.send_framebuffer_key(d.focus, effective, mods, value, d.settings.keyboard_layout, '') {
 			keyboard.owners[key] = d.focus
 		}
 		return
@@ -126,6 +136,7 @@ fn (mut d Desktop) pump_physical_key(mut keyboard Keyboard, key int, value int) 
 
 fn (mut d Desktop) pump_keyboard(mut keyboard Keyboard) {
 	raw := keyboard.poll()
+	if raw.len > 0 { d.revoke_screen_share_control() }
 	if !keyboard.key_events {
 		if raw.len > 0 && d.idle_key_input() {
 			unsafe { raw.free() }
@@ -256,7 +267,7 @@ fn (mut d Desktop) pump_key_text(fd int, raw string, key int, modifiers int, val
 	}
 	defer { if keys.len > 0 { unsafe { keys.free() } } }
 	if key == 57 && modifiers & 4 != 0 && keys.len == 0 { return 0 }
-	if keys.len == 0 && raw.len > 0 && key > 0 && d.send_physical_framebuffer_key(d.focus, key, modifiers, value, '') {
+	if keys.len == 0 && raw.len > 0 && key > 0 && d.send_framebuffer_key(d.focus, key, modifiers, value, d.settings.keyboard_layout, '') {
 		return d.focus
 	}
 	// Shortcut parsers must also see disambiguated chords. In particular,
@@ -334,7 +345,7 @@ fn (mut d Desktop) pump_key_text(fd int, raw string, key int, modifiers int, val
 				break
 			}
 		}
-		if key > 0 && d.send_physical_framebuffer_key(d.focus, key, modifiers, value, keys) {
+		if key > 0 && d.send_framebuffer_key(d.focus, key, modifiers, value, d.settings.keyboard_layout, keys) {
 			return d.focus
 		}
 		d.send_keys_to_focused(rest)

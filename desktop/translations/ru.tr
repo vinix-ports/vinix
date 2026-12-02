@@ -2054,6 +2054,9 @@ activity.energy.battery
 activity.energy.current
 Ток: {0} А
 -----
+activity.energy.package_power
+Мощность процессорного пакета (RAPL): {0}
+-----
 activity.energy.power
 Мощность батареи: {0} Вт
 -----
@@ -2321,6 +2324,33 @@ activity.view.resources
 activity.view.startup
 Автозапуск
 -----
+activity.view.groups
+Группы
+-----
+activity.groups.scope
+Время ГП по выборке процессов
+-----
+activity.groups.skipped
+Пропущено процессов: {0}
+-----
+activity.groups.live_count
+Группа / дерево
+-----
+activity.groups.sampled_count
+В выборке
+-----
+activity.groups.rss
+RSS по выборке
+-----
+activity.groups.live_memory
+Учтённая память
+-----
+activity.groups.live_cpu
+ЦП группы
+-----
+activity.groups.sampled_cpu
+ЦП по выборке
+-----
 activity.startup.launch_ms
 {0} мс
 -----
@@ -2375,6 +2405,33 @@ activity.inspector.io.unavailable
 activity.inspector.io.unknown
 Неизвестно
 -----
+activity.inspector.diagnostics
+История
+-----
+activity.inspector.resource_group
+Группа ресурсов: {0}
+-----
+activity.inspector.exited
+Процесс завершён. Показаны данные, сохранённые в «Мониторинге системы».
+-----
+activity.inspector.history
+Последние замеры активности
+-----
+activity.inspector.history_time
+{0} с начала наблюдения
+-----
+activity.inspector.history_usage
+Время ЦП {0} · Время ГП {1} · Память {2}
+-----
+activity.inspector.final_usage
+При завершении · Время ЦП {0} · Время ГП {1} · Пик памяти {2}
+-----
+activity.inspector.history_counters
+Получено {0} Б · Отправлено {1} Б · Пробуждения {2}
+-----
+activity.inspector.idle_dispatches
+Запуски после простоя {0}
+-----
 activity.search.done
 Закрыть поиск
 -----
@@ -2401,6 +2458,15 @@ activity.history.clear
 -----
 activity.history.cleared
 История ресурсов очищена
+-----
+activity.history.keep
+Сохранять историю
+-----
+activity.history.stop
+Не сохранять историю
+-----
+activity.history.unavailable
+Личная история ресурсов недоступна
 -----
 activity.filter.inactive
 Неактивные процессы
@@ -5103,3 +5169,132 @@ settings.pointer.failed
 -----
 settings.pointer.restart
 Перезапустите рабочий стол, чтобы менять скорость указателя.
+-----
+tray.share.title
+Показ экрана
+-----
+tray.share.active_short
+Показ экрана
+-----
+tray.share.description
+Разрешите одному зрителю видеть экран.
+-----
+tray.share.invite
+Пригласить зрителя по SSH
+-----
+tray.share.waiting
+Ожидание зрителя по SSH.
+-----
+tray.share.cancel
+Отменить приглашение
+-----
+tray.share.viewer
+Зритель вошёл под вашей учётной записью.
+-----
+tray.share.confirm
+Показать экран этому зрителю?
+-----
+tray.share.approve
+Показать экран
+-----
+tray.share.deny
+Отклонить
+-----
+tray.share.active
+Зритель видит экран без управления.
+-----
+tray.share.stop
+Остановить показ
+-----
+tray.share.failed
+Не удалось открыть сокет показа экрана.
+-----
+tray.share.control
+Показать с управлением
+-----
+tray.share.control_active
+Зритель управляет мышью и клавиатурой.
+-----
+tray.share.control_short
+Управление
+-----
+tray.share.text.send
+Отправить текст из буфера
+-----
+tray.share.text.receive
+Принять текст зрителя
+-----
+tray.share.text.discard
+Отбросить текст зрителя
+-----
+tray.share.text.copy
+Копировать текст зрителя
+-----
+tray.share.text.waiting
+Ожидание текста зрителя.
+-----
+tray.share.text.failed
+Не удалось передать текст.
+-----
+tray.share.file.offer
+Предложить файл
+-----
+tray.share.file.cancel
+Отменить отправку
+-----
+tray.share.file.waiting
+Ожидание загрузки.
+-----
+tray.share.file.sending
+Отправка файла…
+-----
+tray.share.file.complete
+Файл отправлен.
+-----
+tray.share.file.failed
+Не удалось передать файл.
+-----
+tray.share.file.invalid
+Выберите обычный файл размером до 8 МиБ.
+-----
+tray.share.upload.receive
+Принять файл
+-----
+tray.share.upload.cancel
+Отменить приём файла
+-----
+tray.share.upload.waiting
+Ожидание файла от зрителя.
+-----
+tray.share.upload.ready
+Файл готов к сохранению.
+-----
+tray.share.upload.save
+Сохранить полученный файл
+-----
+tray.share.upload.invalid
+Выберите новое имя в своей папке.
+-----
+tray.share.upload.failed
+Не удалось принять файл или истекло время.
+-----
+tray.share.upload.saved
+Полученный файл сохранён.
+-----
+tray.share.audio.allow
+Разрешить один аудиофрагмент
+-----
+tray.share.audio.cancel
+Отменить звук от зрителя
+-----
+tray.share.audio.waiting
+Ожидание звука от зрителя.
+-----
+tray.share.audio.playing
+Воспроизводится звук от зрителя.
+-----
+tray.share.audio.complete
+Аудиофрагмент воспроизведён.
+-----
+tray.share.audio.failed
+Ошибка звука или истекло время.

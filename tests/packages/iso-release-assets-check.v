@@ -49,6 +49,23 @@ struct FixturePackageReceipt {
 	publishers []FixturePackagePublisher
 }
 
+struct FixtureImageArtifact {
+	name string
+	sha256 string
+}
+
+struct FixtureImageContents {
+	iso FixtureImageArtifact
+	signed_package_receipt ?FixtureImageArtifact
+}
+
+struct FixtureImageManifest {
+	tag string
+	channel string
+	architecture string
+	image FixtureImageContents
+}
+
 struct FixtureCreation {
 	id u64
 	repo string
@@ -281,6 +298,11 @@ fn extract_iso(out string, scenario string) !int {
 	args := os.args[1..]
 	device := args.index('-indev')
 	if device < 0 || device + 1 >= args.len { return error('unexpected fixture xorriso invocation') }
+	if os.file_name(os.dir(args.last())).starts_with('vinix-image-manifest-') {
+		code, output := command(os.getenv('VINIX_ASSET_TEST_XORRISO'), args, os.getwd(), os.environ())
+		print(output)
+		return code
+	}
 	images := out + '/fixture-receipt-isos'
 	change_public := scenario == 'public-iso-during-receipt' && !os.exists(images)
 	public_image := out + '/vinix-amd64.iso'
@@ -359,7 +381,7 @@ fn github_release_api(args []string, remote string, path string, scenario string
 			return error('expected releases POST with notes')
 		}
 		body := args[12]
-		prerelease := scenario in ['draft-only', 'publish-prepared', 'publish-prepared-delayed']!
+		prerelease := scenario in ['draft-only', 'preview-channel', 'publish-prepared', 'publish-prepared-delayed']!
 		if args[3..17] != ['--method', 'POST', '-f', 'tag_name=' + tag, '-f',
 			'target_commitish=' + commit, '-f', 'name=Vinix ' + tag, '-F', body, '-F',
 			'draft=true', '-F', 'prerelease=' + prerelease.str()]
@@ -702,15 +724,18 @@ fn check_fixture_boot_inputs(kernel_variable string, loader string) ! {
 }
 
 fn prepare_driver(repository string, root string) ! {
-	for directory in ['scripts', 'build-support/isoboot', 'kernel', 'fake-bin',
+	for directory in ['scripts', 'build-support/isoboot', 'kernel', 'fake-bin', 'ui2',
+		'build-support/isoboot/imagemanifest', 'build-support/isoboot/releasesignature',
 		'fixture-sdk/usr/include', 'fixture-sdk/usr/lib/gcc/aarch64-linux-musl'] {
 		os.mkdir_all(root + '/' + directory)!
 	}
-	for path in ['scripts/deploy-iso.sh', 'build-support/find-v.sh', 'build-support/isoboot/release-assets.v',
+	for path in ['LICENSE', 'scripts/deploy-iso.sh', 'build-support/find-v.sh', 'build-support/isoboot/release-assets.v',
+		'build-support/isoboot/imagemanifest/main.v', 'build-support/isoboot/releasesignature/main.v',
 		'build-support/isoboot/package-receipt.v', 'build-support/isoboot/release-lock.v',
 		'build-support/isoboot/release-tag.v']! {
 		os.cp(repository + '/' + path, root + '/' + path)!
 	}
+	os.write_file(root + '/ui2/v.mod', 'module fixture')!
 	for name in ['libc.a', 'libm.a', 'crt1.o', 'crti.o', 'crtn.o'] {
 		os.write_file(root + '/fixture-sdk/usr/lib/' + name, 'fixture SDK\n')!
 	}
@@ -724,7 +749,7 @@ fn prepare_driver(repository string, root string) ! {
 	tar_code, tar_log := command(os.find_abs_path_of_executable('tar')!,
 		['-C', root + '/fixture-sdk', '-cf', root + '/fixture-initramfs.tar', '.'], root, os.environ())
 	if tar_code != 0 { return error('cannot create release SDK fixture\n' + tar_log) }
-	for path in ['tools', 'build-support/tarstream', 'build-support/tarcore']! {
+	for path in ['tools', 'build-support/tarstream', 'build-support/tarcore', 'build-support/apkprovenance']! {
 		os.symlink(repository + '/' + path, root + '/' + path)!
 	}
 	for path in ['kernel/get-deps', 'build-support/human-size', 'fake-bin/gh', 'fake-bin/xorriso',
@@ -733,19 +758,40 @@ fn prepare_driver(repository string, root string) ! {
 		os.symlink(os.executable(), root + '/' + path)!
 	}
 	git(root, ['init', '-q'])!
-	git(root, ['add', 'scripts', 'build-support', 'kernel'])!
+	git(root, ['add', 'LICENSE', 'scripts', 'build-support', 'kernel'])!
 	git(root, ['-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', '-c', 'commit.gpgsign=false',
 		'-c', 'core.hooksPath=/dev/null', 'commit', '-qm', 'Release fixture'])!
 }
 
 fn verify_handoff(out string, with_packages bool, scenario string, published_notes string) ! {
 	mutated := scenario == 'output-change-during-upload'
+	prepared := scenario in ['publish-prepared', 'publish-signed-prepared']!
 	mut names := ['vinix-amd64.iso', 'vinix-arm64.iso', x11, x11 + '.sha256', arm_x11,
-		arm_x11 + '.sha256', ios, ios + '.sha256']
+		arm_x11 + '.sha256', ios, ios + '.sha256', 'vinix-image-amd64.json', 'vinix-image-arm64.json']
 	if with_packages { names << ['vinix-packages-amd64.json', 'vinix-packages-arm64.json'] }
+	if scenario == 'publish-signed-prepared' { names << 'SHA256SUMS.sig' }
 	manifest := os.read_file(out + '/fixture-original-manifest')!
 	notes := os.read_file(out + '/fixture-original-notes')!
 	mut origins := []string{}
+	for arch in ['amd64', 'arm64']! {
+		path := out + '/vinix-image-' + arch + '.json'
+		image := json2.decode[FixtureImageManifest](os.read_file(path)!)!
+		iso := image.image.iso
+		target := if arch == 'amd64' { 'x86_64' } else { 'aarch64' }
+		channel := if scenario in ['draft-only', 'preview-channel', 'publish-prepared']! { 'preview' } else { 'stable' }
+		if !out.ends_with('/' + image.tag) || image.channel != channel || image.architecture != target
+			|| iso.name != 'vinix-' + arch + '.iso' || !manifest.contains(iso.sha256 + '  ' + iso.name + '\n') {
+			return error('image inventory does not identify the captured ' + arch + ' image')
+		}
+		if receipt := image.image.signed_package_receipt {
+			if !with_packages || receipt.name != 'vinix-packages-' + arch + '.json'
+				|| !manifest.contains(receipt.sha256 + '  ' + receipt.name + '\n') {
+				return error('image inventory references the wrong ' + arch + ' package selection')
+			}
+		} else if with_packages {
+			return error('image inventory is missing the ' + arch + ' package selection')
+		}
+	}
 	if with_packages {
 		for arch in ['amd64', 'arm64']! {
 			receipt := json2.decode[FixturePackageReceipt](os.read_file(out + '/vinix-packages-' + arch + '.json')!)!
@@ -782,7 +828,7 @@ fn verify_handoff(out string, with_packages bool, scenario string, published_not
 	}
 	listed << ['${sha256.hexhash(manifest)}  SHA256SUMS',
 		'${sha256.hexhash(published_notes)}  RELEASE_NOTES.md']
-	if scenario != 'publish-prepared' && notes != published_notes {
+	if !prepared && notes != published_notes {
 		return error('release output notes differ from the published notes')
 	}
 	mut uploaded := os.read_lines(out + '/fixture-upload-digests')!
@@ -790,7 +836,7 @@ fn verify_handoff(out string, with_packages bool, scenario string, published_not
 	uploaded.sort()
 	if uploaded != listed { return error('release handoff bytes differ from the verified assets') }
 	upload_images := os.read_lines(out + '/fixture-upload')!.filter(it.starts_with('/') && it.ends_with('.iso'))
-	if with_packages && scenario != 'publish-prepared'
+	if with_packages && !prepared
 		&& os.read_lines(out + '/fixture-receipt-isos')! != upload_images {
 		return error('package verifier and uploader used different ISO copies')
 	}
@@ -805,9 +851,43 @@ fn verify_handoff(out string, with_packages bool, scenario string, published_not
 	if boot_digests != uploaded.filter(it.ends_with('.iso')) {
 		return error('boot test read different ISO bytes from the uploader')
 	}
-	if scenario != 'publish-prepared' && os.read_lines(out + '/fixture-boot')! != upload_images {
+	if !prepared && os.read_lines(out + '/fixture-boot')! != upload_images {
 		return error('boot test and uploader used different ISO copies')
 	}
+}
+
+fn verify_signed_prepared(root string, work string, out string, remote string, environment map[string]string) ! {
+	tag := environment['VINIX_ASSET_TEST_TAG']
+	commit := environment['VINIX_ASSET_TEST_COMMIT']
+	checksums := out + '/SHA256SUMS'
+	signature := checksums + '.sig'
+	armor := os.read_file(signature)!
+	verify := ['--verify-prepared=' + tag]
+	os.write_file(signature, armor + 'modified\n')!
+	recovery_attempt(root, work, environment, 'verify-signed-prepared-tampered', verify,
+		'release asset changed after verification: SHA256SUMS.sig')!
+	os.write_file(signature, armor)!
+	recovery_attempt(root, work, environment, 'verify-signed-prepared', verify, '')!
+	binary := work + '/release-signature'
+	compile, output := command('/bin/bash', ['-c', '. ./build-support/find-v.sh && exec "$V" "$@"',
+		'release-signature', '-cc', 'cc', '-prod',
+		'-path', '@vlib|@vmodules|${root}|${root}/tools/accounts', '-o', binary,
+		root + '/build-support/isoboot/releasesignature/main.v'], root, environment)
+	if compile != 0 { return error('could not build release signature verifier: ' + output) }
+	code, log := command(binary, ['verify', 'local/fixture', tag, commit, checksums,
+		signature, work + '/allowed-signers', out + '/vinix-amd64.iso', out + '/vinix-arm64.iso'], root, environment)
+	os.write_file(work + '/verify-signed-prepared-signature.log', log)!
+	if code != 0 { return error('could not verify prepared release signature: ' + log) }
+	recovery_attempt(root, work, environment, 'publish-signed-prepared', ['--publish-prepared=' + tag], '')!
+	published := json2.decode[FixtureRelease](os.read_file(remote + '/draft.json')!)!
+	if published.draft || !published.body.contains('Use `SHA256SUMS.sig` and a trusted release key') {
+		return error('signed handoff is missing its publication or verification instructions')
+	}
+	verify_handoff(out, false, 'publish-signed-prepared', published.body)!
+	sha, hashes := command(os.find_abs_path_of_executable('shasum')!, ['-a', '256', '-c', 'SHA256SUMS'],
+		out, environment)
+	os.write_file(work + '/verify-signed-prepared-checksums.log', hashes)!
+	if sha != 0 { return error('failed to verify ordinary asset checksums: ' + hashes) }
 }
 
 fn recovery_attempt(root string, work string, environment map[string]string, scenario string, options []string, expected_error string) ! {
@@ -1578,14 +1658,17 @@ fn check_prepared_recovery(root string, work string, out string, remote string, 
 fn run() ! {
 	notes_only := os.args.len == 6 && os.args[5] == '--package-notes'
 	ports_only := os.args.len == 6 && os.args[5] == '--ports-inputs'
-	if os.args.len != 5 && !notes_only && !ports_only {
-		return error('usage: iso-release-assets-check VINIX_REPO NEW_STATE AMD64_MATCH_CASE ARM64_MATCH_CASE [--package-notes|--ports-inputs]')
+	signature_only := os.args.len == 6 && os.args[5] == '--signed-release'
+	if os.args.len != 5 && !notes_only && !ports_only && !signature_only {
+		return error('usage: iso-release-assets-check VINIX_REPO NEW_STATE AMD64_MATCH_CASE ARM64_MATCH_CASE [--package-notes|--ports-inputs|--signed-release]')
 	}
 	repository := os.real_path(os.args[1])
 	work := os.abs_path(os.args[2])
 	am := os.real_path(os.args[3])
 	arm := os.real_path(os.args[4])
 	os.mkdir(work, mode: 0o700)!
+	key := work + '/fixture-release-key'
+	defer { os.rm(key) or {} }
 	root := work + '/driver'
 	prepare_driver(repository, root)!
 	mut base := os.environ()
@@ -1624,11 +1707,13 @@ fn run() ! {
 		'bad-build-sidecar', 'embedded-gcc', 'offline-archive', 'boot-copy-changed', 'x11-after-boot', 'ios-pair-after-boot',
 		'receipt-after-boot', 'sidecar-at-handoff', 'manifest-at-handoff', 'build-only',
 		'publish-no-test', 'packages-no-test', 'prepared', 'prepared-recovery']
-	if notes_only { scenarios = ['legacy', 'packages', 'packages-no-test', 'receipt-after-boot'] }
+	scenarios << ['preview-channel', 'signed-prepared']
+	if notes_only { scenarios = ['legacy', 'preview-channel', 'packages', 'packages-no-test', 'receipt-after-boot'] }
 	if ports_only {
 		scenarios = ['legacy', 'build-only', 'bad-build-sidecar', 'embedded-gcc', 'offline-archive',
 			...size_refusals, 'workspace-lock']
 	}
+	if signature_only { scenarios = ['signed-prepared'] }
 	for index, scenario in scenarios {
 		with_packages := scenario in ['packages', 'receipt-after-boot', 'output-change-during-upload',
 			'public-iso-during-boot', 'public-iso-during-receipt', 'packages-no-test', 'prepared']!
@@ -1654,6 +1739,7 @@ fn run() ! {
 			'create-delayed' { 'release/fixture-create-delayed' }
 			'prepared' { 'release/fixture+prepared' }
 			'tag-auto' { default_tag + '-3' }
+			'preview-channel' { 'iso-preview-' + date_output.trim_space() }
 			else { 'fixture-' + scenario }
 		}
 		remote := work + '/remote-' + scenario
@@ -1691,23 +1777,38 @@ fn run() ! {
 					'fixture-lock-' + phase, commit, 'workspace-contender')!
 			}
 		}
-		whats_new := work + '/whats-new-' + scenario + '.md'
-		os.write_file(whats_new, "## What's new since fixture-old\n\nRelease fixture.\n\n[Full source comparison](https://github.com/local/fixture/compare/fixture-old...${tag})\n")!
-		mut args := [root + '/scripts/deploy-iso.sh', '--yes', '--whats-new=' + whats_new]
+		changes := work + '/' + scenario + '-changes.md'
+		os.write_file(changes, "## What's new since fixture-previous\n\n### Desktop\n\nTest release.\n\n"
+			+ '[Full source comparison with fixture-previous](https://github.com/local/fixture/compare/fixture-previous...${tag}).\n')!
+		mut args := [root + '/scripts/deploy-iso.sh', '--yes', '--whats-new=' + changes]
 		match scenario {
 			'repo-foreign', 'repo-inferred' {}
 			'repo-invalid' { args << '--repo=enterprise.invalid/local/fixture' }
 			'repo-dotdot' { args << '--repo=local/..' }
 			else { args << '--repo=local/fixture' }
 		}
-		if scenario != 'tag-auto' { args << '--tag=' + tag }
+		if scenario !in ['tag-auto', 'preview-channel']! { args << '--tag=' + tag }
 		if scenario == 'draft-only' { args << ['--draft', '--prerelease'] }
+		if scenario == 'preview-channel' {
+			migration := work + '/migration.md'
+			os.write_file(migration, 'Copy the preview backup to a second disk.\n')!
+			args << ['--channel=preview', '--migration-notes=' + migration]
+		}
 		if scenario in ['prepared', 'prepared-recovery']! {
 			args << ['--prepare-only', '--prerelease', '--ref=' + commit]
+		}
+		if scenario == 'signed-prepared' {
+			key_status, key_log := command(os.find_abs_path_of_executable('ssh-keygen')!, ['-q',
+				'-t', 'ed25519', '-N', '', '-f', key], root, environment)
+			if key_status != 0 { return error('could not generate fixture signing key: ' + key_log) }
+			os.write_file(work + '/allowed-signers', 'local/fixture namespaces="release@vinix-os.org" '
+				+ os.read_file(key + '.pub')!)!
+			args << ['--prepare-only', '--ref=' + commit, '--sign-with=' + key]
 		}
 		if scenario == 'build-only' { args << ['--arch=amd64', '--no-publish'] }
 		if scenario in ['publish-no-test', 'packages-no-test', 'oversize-no-test']! { args << ['--no-test'] }
 		code, log := command('/bin/bash', args, root, environment)
+		if scenario == 'signed-prepared' { os.rm(key)! }
 		os.write_file(work + '/' + scenario + '.log', log)!
 		if os.ls(root + '/build-release/work')!.any(it.starts_with('release-assets.')) {
 			return error('release left a private staging directory: ' + scenario)
@@ -1717,16 +1818,21 @@ fn run() ! {
 			|| scenario in creation_recoveries
 			|| scenario in ['publish-response-lost', 'repo-inferred', 'draft-only', 'tag-auto', 'tag-raced', 'tag-raced-match', 'tag-create-failed',
 			'workspace-lock', 'legacy', 'packages', 'output-change-during-upload', 'public-iso-during-boot',
-			'public-iso-during-receipt', 'publish-no-test', 'packages-no-test']!
+			'public-iso-during-receipt', 'publish-no-test', 'packages-no-test', 'preview-channel']!
 		if os.exists(remote + '/create-tag') != expect_create {
 			return error('unexpected GitHub tag creation for ' + scenario + '\n' + log)
 		}
 		if scenario in creation_recoveries || scenario in ['workspace-lock', 'legacy', 'packages', 'output-change-during-upload', 'public-iso-during-boot',
 			'public-iso-during-receipt', 'publish-no-test', 'packages-no-test', 'tag-existing', 'tag-auto',
-			'tag-raced-match', 'draft-only', 'publish-response-lost', 'repo-inferred']! {
+			'tag-raced-match', 'draft-only', 'publish-response-lost', 'repo-inferred', 'preview-channel']! {
 			if code != 0 { return error('release fixture failed: ' + scenario + '\n' + log) }
 			draft := json2.decode[FixtureRelease](os.read_file(remote + '/draft.json')!)!
 			verify_handoff(out, with_packages, scenario, draft.body)!
+			if scenario == 'preview-channel' && (!draft.prerelease
+				|| !draft.body.contains('Release channel is **preview**')
+				|| !draft.body.contains('Copy the preview backup to a second disk.')) {
+				return error('preview channel or migration notes changed during publication')
+			}
 			if draft.draft != (scenario == 'draft-only')
 				|| os.exists(remote + '/publish-attempt') != (scenario != 'draft-only')
 				|| os.exists(out + '/.draft-creation.json') {
@@ -1744,6 +1850,11 @@ fn run() ! {
 				return error('could not prepare a release\n' + log)
 			}
 			check_prepared_release(root, work, out, remote, environment)!
+		} else if scenario == 'signed-prepared' {
+			if code != 0 || !log.contains('Saved prepared release ' + tag) {
+				return error('could not prepare a signed release\n' + log)
+			}
+			verify_signed_prepared(root, work, out, remote, environment)!
 		} else if scenario == 'prepared-recovery' {
 			if code != 0 || !log.contains('Saved prepared release ' + tag) {
 				return error('could not prepare a release for recovery\n' + log)
@@ -1804,7 +1915,7 @@ fn run() ! {
 			if code != 0 || os.exists(out + '/fixture-upload') || !os.exists(out + '/RELEASE_NOTES.md') {
 				return error('build-only fixture failed\n' + log)
 			}
-			expected := ['vinix-amd64.iso', x11, x11 + '.sha256'].map(checksum_line(out + '/' + it)!)
+			expected := ['vinix-amd64.iso', x11, x11 + '.sha256', 'vinix-image-amd64.json'].map(checksum_line(out + '/' + it)!)
 			if expected != os.read_lines(out + '/SHA256SUMS')! {
 				return error('build-only checksums differ from the output assets')
 			}

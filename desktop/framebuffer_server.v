@@ -64,14 +64,8 @@ fn (mut s FramebufferServer) close() {
 	s.directory = ''
 }
 
-fn framebuffer_title_valid(title string) bool {
-	if title.len == 0 || title.len > 128 { return false }
-	for byte in title { if byte < 32 || byte == 127 { return false } }
-	return true
-}
-
 fn (mut d Desktop) attach_framebuffer(mut s FramebufferServer, mut c windowfb.Connection, request &windowfb.Message) ! {
-	if request.kind != .create || request.value < 0 || request.value & ~windowfb.client_features != 0 || !framebuffer_title_valid(request.text()) {
+	if request.kind != .create || request.value < 0 || request.value & ~windowfb.client_features != 0 || !window_title_valid(request.text()) {
 		return error('invalid window creation request')
 	}
 	if request.value & windowfb.kitty_keyboard != 0 && !s.key_events { return error('Kitty keyboard input requires physical console events') }
@@ -220,7 +214,7 @@ fn (mut d Desktop) poll_framebuffer_server(mut s FramebufferServer) {
 					app.failed = true
 					break
 				}
-				if request.kind == .set_title && request.x == 0 && request.y == 0 && request.value == 0 && framebuffer_title_valid(request.text()) {
+				if request.kind == .set_title && request.x == 0 && request.y == 0 && request.value == 0 && window_title_valid(request.text()) {
 					previous := app.title
 					app.title = request.text().clone()
 					d.windows[index].title = app.title
@@ -399,14 +393,34 @@ fn (mut app FramebufferApp) close() {
 // Add the listener, pending handshakes and client sockets to the compositor's
 // idle poll. Frame publication therefore wakes an otherwise idle desktop.
 fn (d &Desktop) wait_framebuffer_input(s &FramebufferServer, pointer_fd int, keyboard_fd int, milliseconds i64) {
-	if milliseconds <= 0 { return }
-	mut fds := [windowfb.max_clients + 3]C.pollfd{}
+	if milliseconds <= 0 || d.screen_share.input_pending() { return }
+	mut fds := [windowfb.max_clients + 7]C.pollfd{}
 	mut count := 0
 	for fd in [pointer_fd, keyboard_fd, s.listener.fd]! {
 		if fd >= 0 {
 			fds[count] = C.pollfd{ fd: fd, events: C.POLLIN }
 			count++
 		}
+	}
+	share_fd := d.screen_share.input_fd()
+	if share_fd >= 0 {
+		fds[count] = C.pollfd{ fd: share_fd, events: d.screen_share.input_events() }
+		count++
+	}
+	file_fd := d.screen_share.file_poll_fd()
+	if file_fd >= 0 {
+		fds[count] = C.pollfd{ fd: file_fd, events: d.screen_share.file_poll_events() }
+		count++
+	}
+	upload_fd := d.screen_share.upload_poll_fd()
+	if upload_fd >= 0 {
+		fds[count] = C.pollfd{ fd: upload_fd, events: d.screen_share.upload_poll_events() }
+		count++
+	}
+	audio_fd := d.screen_share.audio_poll_fd()
+	if audio_fd >= 0 {
+		fds[count] = C.pollfd{ fd: audio_fd, events: d.screen_share.audio_poll_events() }
+		count++
 	}
 	for c in s.pending {
 		if c != unsafe { nil } {
@@ -426,6 +440,7 @@ fn (d &Desktop) wait_framebuffer_input(s &FramebufferServer, pointer_fd int, key
 			count++
 		}
 	}
-	timeout := if milliseconds > 1000 { 1000 } else { int(milliseconds) }
+	limit := if share_fd >= 0 { i64(100) } else { i64(1000) }
+	timeout := int(if milliseconds > limit { limit } else { milliseconds })
 	C.poll(&fds[0], uint(count), timeout)
 }

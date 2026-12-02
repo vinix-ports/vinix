@@ -16,6 +16,13 @@ module main
 import os
 
 fn main() {
+	if os.args.len == 3 && os.args[1] == 'managed-dns-lookup' { exit(managed_dns_lookup(os.args[2])) }
+	if os.args.len == 3 && os.args[1] == 'gateway-ioctl-denial' { exit(gateway_ioctl_denial(os.args[2])) }
+	if os.args.len == 3 && os.args[1] == 'gateway-wire-denial' { exit(gateway_wire_denial(os.args[2])) }
+	if os.args.len == 2 && os.args[1] == 'service-admin-worker' {
+		service_admin_worker()
+		return
+	}
 	if os.args.len == 3 && os.args[1] == 'package-index-case' {
 		mut test := new_test()
 		qualify_package_index_case(mut test, os.args[2].int()) or { eprintln(err); exit(89) }
@@ -71,6 +78,11 @@ fn main() {
 	os.chmod('/root', 0o700) or {}
 	match name {
 		'accounts' { scenario_accounts(mut t) }
+		'admin' { scenario_admin(mut t) }
+		'service-admin' { scenario_service_admin(mut t) }
+		'managed-hosts' { scenario_managed_hosts(mut t) }
+		'managed-dns' { scenario_managed_dns(mut t) }
+		'managed-gateway' { scenario_managed_gateway(mut t) }
 		'packages' { scenario_packages(mut t) }
 		'packages-enforced' { scenario_packages_enforced(mut t) }
 		'packages-linux' { scenario_packages_linux(mut t) }

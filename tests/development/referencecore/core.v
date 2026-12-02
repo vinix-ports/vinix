@@ -5,7 +5,8 @@ import json2
 import os
 import tools.development.devcore
 
-pub const catalog = ['make', 'cmake', 'ninja', 'sqlite', 'node', 'go', 'java', 'http']
+pub const catalog = ['make', 'cmake', 'ninja', 'sqlite', 'node', 'typescript', 'npm', 'rust', 'cargo',
+	'go', 'java', 'http']
 
 pub struct Settings {
 pub:
@@ -23,6 +24,10 @@ pub fn required_tools(profiles []string) []string {
 			'ninja' { ['ninja', 'cc', 'sh'] }
 			'sqlite' { ['sqlite3'] }
 			'node' { ['node'] }
+			'typescript' { ['node', 'tsc'] }
+			'npm' { ['node', 'npm'] }
+			'rust' { ['rustc', 'gcc', 'ld'] }
+			'cargo' { ['cargo', 'rustc', 'gcc', 'ld'] }
 			'go' { ['go'] }
 			'java' { ['java', 'javac', 'jar'] }
 			'http' { ['busybox'] }
@@ -40,7 +45,7 @@ pub fn options(root string, selection string, arch string) !Settings {
 	}
 	profiles := selection.split(',')
 	if profiles.len == 0 || profiles.any(it !in catalog) {
-		return error('reference profiles must select make,cmake,ninja,sqlite,node,go,java,http')
+		return error('reference profiles must select ' + catalog.join(','))
 	}
 	mut seen := map[string]bool{}
 	for name in profiles {
@@ -57,7 +62,8 @@ pub fn options(root string, selection string, arch string) !Settings {
 			|| os.stat(path)!.mode & 0o6000 != 0 {
 			return error('reference tool must be executable, without set-ID bits, and inside the SDK: ' + name)
 		}
-		elf(path, arch)!
+		if name in ['tsc', 'npm'] { node_script(path)! }
+		else { elf(path, arch)! }
 		tools[name] = devcore.Pin{path, devcore.file_hash(path)!}
 	}
 	if os.lstat(base + '/lib/libc.so')!.get_filetype() != .regular {
@@ -67,11 +73,28 @@ pub fn options(root string, selection string, arch string) !Settings {
 	return Settings{base, profiles, tools}
 }
 
-pub fn version_arguments(name string) []string {
-	return match name { 'go' { ['version'] } 'busybox' { ['--help'] } else { ['--version'] } }
+pub fn version_argv(name string) []string {
+	tool := '{' + name + '}'
+	return match name {
+		'go' { [tool, 'version'] }
+		'busybox' { [tool, '--help'] }
+		'tsc', 'npm' { ['{node}', '--jitless', tool, '--version'] }
+		else { [tool, '--version'] }
+	}
 }
 
-fn elf(path string, arch string) ! {
+fn node_script(path string) ! {
+	mut file := os.open(path)!
+	defer { file.close() }
+	mut header := []u8{len: 64}
+	count := file.read(mut header)!
+	line := header[..count].bytestr().all_before('\n')
+	if line !in ['#!/usr/bin/env node', '#!/usr/bin/node'] {
+		return error('reference tool must be a Node.js script: ' + path)
+	}
+}
+
+pub fn elf(path string, arch string) ! {
 	mut file := os.open(path)!
 	defer { file.close() }
 	mut header := []u8{len: 20}
@@ -89,6 +112,10 @@ pub fn artifacts(profiles []string) []string {
 		match name {
 			'sqlite' { paths << base + 'project.db' }
 			'node' { paths << [base + 'project.js', base + 'project.data'] }
+			'typescript' { paths << [base + 'project.ts', base + 'project.js', base + 'project.data'] }
+			'npm' { paths << [base + 'vinix-local-dependency-1.0.0.tgz', base + 'package-lock.json',
+				base + 'node_modules/vinix-local-dependency/index.js', base + 'project.js', base + 'project.data'] }
+			'cargo' { paths << [base + 'Cargo.lock', base + 'target/debug/vinix-project', base + 'project.data'] }
 			'cmake' { paths << [base + 'build/project', base + 'project.data'] }
 			'java' { paths << [base + 'Project.class', base + 'project.jar', base + 'project.data'] }
 			'http' { paths << [base + 'www/cgi-bin/api', base + 'www/index.html', base + 'server.json', base + 'project.data'] }
@@ -159,7 +186,22 @@ fn commands(profile string, work string) [][]string {
 		'ninja' { return [[bin + 'ninja'], [work + '/project']] }
 		'cmake' { return [[bin + 'cmake', '-S', '.', '-B', 'build', '-G', 'Ninja', '-DCMAKE_C_COMPILER=' + bin + 'cc'],
 			[bin + 'cmake', '--build', 'build'], [work + '/build/project']] }
-		'node' { return [[bin + 'node', 'project.js']] }
+		'node' { return [[bin + 'node', '--jitless', 'project.js']] }
+		'typescript' { return [[bin + 'node', '--jitless', bin + 'tsc', '--strict', '--target', 'ES2020', 'project.ts'],
+			[bin + 'node', '--jitless', 'project.js']] }
+		'npm' { return [[bin + 'node', '--jitless', bin + 'npm', 'pack', './dependency', '--offline', '--ignore-scripts'],
+			[bin + 'node', '--jitless', bin + 'npm', 'install', './vinix-local-dependency-1.0.0.tgz', '--offline', '--ignore-scripts', '--no-audit', '--no-fund'],
+			[bin + 'node', '--jitless', 'project.js']] }
+		'rust' { return [[bin + 'rustc', '--edition=2021', '-g', ...rust_flags(work), '-o',
+			'project', 'main.rs'], [work + '/project']] }
+		'cargo' {
+			config := ['--config', 'build.rustc="/opt/reference/bin/rustc"', '--config',
+				'build.rustflags=' + json2.encode(rust_flags(work))]
+			return [[bin + 'cargo', 'generate-lockfile', '--offline'],
+				[bin + 'cargo', 'build', '--offline', '--locked', '--jobs=1', ...config],
+				[bin + 'cargo', 'test', '--offline', '--locked', '--jobs=1', ...config],
+				[work + '/target/debug/vinix-project']]
+		}
 		'go' { return [[bin + 'go', 'build', '-trimpath', '-buildvcs=false', '-o', 'project', 'main.go'],
 			[work + '/project']] }
 		'java' { return [[bin + 'java', '--version'], [bin + 'javac', '--version'], [bin + 'jar', '--version'],
@@ -171,6 +213,12 @@ fn commands(profile string, work string) [][]string {
 			[bin + 'sqlite3', 'project.db', 'PRAGMA integrity_check; SELECT n FROM answer;']] }
 		else { return [][]string{} }
 	}
+}
+
+fn rust_flags(work string) []string {
+	return ['--remap-path-prefix', work + '=.', '-C', 'linker=/opt/reference/bin/gcc',
+		'-C', 'link-arg=-B/opt/reference/bin/', '-C', 'link-arg=--sysroot=/opt/reference/share/linker',
+		'-C', 'target-feature=+crt-static']
 }
 
 pub fn verify_report(text string, arch string, profiles []string, qualifier_sha string,
@@ -217,6 +265,19 @@ pub fn verify_report_jit(text string, arch string, profiles []string, qualifier_
 			for name in ['Project.class', 'project.jar', 'project.data'] {
 				hash := outputs['qualification/java/' + name]
 				if hash.len != 64 || !hash.bytes().all(it.is_hex_digit()) { return error('missing Java project artifact pin: ' + name) }
+			}
+		}
+		if profile in ['node', 'typescript', 'npm', 'rust', 'cargo'] {
+			for name in artifacts([profile])[1..] {
+				hash := outputs[name]
+				if hash.len != 64 || !hash.bytes().all(it.is_hex_digit()) { return error('missing reference workload artifact pin: ' + name) }
+			}
+			for name in required_tools([profile]) {
+				pin := tool_pins[name] or { return error('reference workload input is not pinned: ' + name) }
+				if pin.path != '/opt/reference/bin/' + name || pin.sha256.len != 64
+					|| !pin.sha256.bytes().all(it.is_hex_digit()) {
+					return error('invalid reference workload input pin: ' + name)
+				}
 			}
 		}
 		project := work + '/qualification/' + profile

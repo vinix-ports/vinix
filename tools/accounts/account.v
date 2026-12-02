@@ -17,6 +17,15 @@
 //	vinix-account lock NAME on|off
 //	vinix-account rename NAME FULL-NAME
 //	vinix-account make-home NAME
+//	vinix-account ssh-enroll NAME PRINCIPAL SHA256:FINGERPRINT
+//	                                     the SSH authority public key on standard input
+//	vinix-account ssh-status NAME
+//	vinix-account ssh-snapshot NAME
+//	vinix-account ssh-snapshot-batch NAME [NAME ...]
+//	vinix-account ssh-snapshot-inventory SHA256:FINGERPRINT
+//	vinix-account ssh-check-certificate NAME < USER-cert.pub
+//	vinix-account ssh-revoke NAME
+//	vinix-account ssh-revoke-reviewed NAME < DIRECTORY-ABSENCE.tsv
 //	vinix-account list
 //	vinix-account check
 //
@@ -25,6 +34,7 @@ module main
 
 import accountcore
 import os
+import time
 
 #include <unistd.h>
 #include <sys/mount.h>
@@ -56,6 +66,13 @@ fn fail(message string) {
 
 fn usage() {
 	eprintln('usage: vinix-account [--root DIR] init | add [--admin] NAME [FULL-NAME [admin|standard]] | remove [--remove-home] NAME | passwd NAME | admin NAME on|off | lock NAME on|off | rename NAME FULL-NAME | make-home NAME | list | check')
+	eprintln('       vinix-account [--root DIR] ssh-enroll NAME PRINCIPAL SHA256:FINGERPRINT < AUTHORITY.pub')
+	eprintln('       vinix-account [--root DIR] ssh-status NAME | ssh-revoke NAME')
+	eprintln('       vinix-account [--root DIR] ssh-snapshot NAME')
+	eprintln('       vinix-account [--root DIR] ssh-snapshot-batch NAME [NAME ...]')
+	eprintln('       vinix-account [--root DIR] ssh-snapshot-inventory SHA256:FINGERPRINT')
+	eprintln('       vinix-account [--root DIR] ssh-revoke-reviewed NAME < DIRECTORY-ABSENCE.tsv')
+	eprintln('       vinix-account [--root DIR] ssh-check-certificate NAME < USER-cert.pub')
 	exit(2)
 }
 
@@ -151,10 +168,11 @@ fn (t Tool) init() ! {
 		record := os.read_file(record_path) or { '' }
 		if display, hash := accountcore.import_registration(record) {
 			mut name := accountcore.login_name_for(display)
-			db.add_user(name: name, gecos: display.replace(',', ' ').replace(':', ' '), admin: true, hash: hash) or {
+			user := db.add_user(name: name, gecos: display.replace(',', ' ').replace(':', ' '), admin: true, hash: hash) or {
 				name = 'user'
 				db.add_user(name: name, gecos: 'User', admin: true, hash: hash)!
 			}
+			t.store.clear_organization_ssh(user)!
 			imported = name
 		} else {
 			eprintln('vinix-account: ${record_path} is not a registration record; ignored')
@@ -201,6 +219,9 @@ fn (t Tool) add(arguments []string) ! {
 	defer { held.release() }
 	mut db := t.store.load()!
 	user := db.add_user(name: name, gecos: gecos, admin: admin, hash: hash)!
+	// A new account must never inherit a certificate enrollment from a
+	// previous account with a reused name and numeric ID.
+	t.store.clear_organization_ssh(user)!
 	t.store.save(db)!
 	t.make_home(user)!
 	C.sync()
@@ -224,6 +245,7 @@ fn (t Tool) remove(arguments []string) ! {
 		return error('${user.name} is not a person\'s account')
 	}
 	db.remove_user(user.name)!
+	t.store.clear_organization_ssh(user)!
 	t.store.save(db)!
 	if remove_home && user.home.starts_with('/home/') {
 		os.rmdir_all(t.root + user.home) or {}
@@ -269,6 +291,100 @@ fn (t Tool) list() ! {
 		}
 		kind := if db.is_admin(user) { 'admin' } else { 'standard' }
 		println('${user.name}\t${user.uid}\t${kind}\t${state}\t${user.gecos}')
+	}
+}
+
+fn (t Tool) organization_ssh_snapshot_batch(names []string) !string {
+	if names.len < 1 || names.len > accountcore.max_ssh_reconciliation_batch {
+		return error('expected 1 to ${accountcore.max_ssh_reconciliation_batch} account names')
+	}
+	mut seen := map[string]bool{}
+	for name in names {
+		if !accountcore.valid_name(name) {
+			return error('invalid Vinix account name')
+		}
+		if name in seen {
+			return error('account ${name} is named twice')
+		}
+		seen[name] = true
+	}
+	held := t.store.lock(false)!
+	defer { held.release() }
+	mut db := t.store.load()!
+	defer { db.close() }
+	mut rows := []string{cap: names.len}
+	for name in names {
+		user := db.user(name) or { return error('no user ${name}') }
+		snapshot := t.store.organization_ssh_snapshot(user) or { return error('${name}: ${err.msg()}') }
+		if !accountcore.valid_ssh_directory_principal(snapshot.principal) {
+			return error('enrollment for ${name} must have a directory mail principal')
+		}
+		rows << snapshot.encode()
+	}
+	return rows.join('')
+}
+
+fn (t Tool) organization_ssh_inventory(fingerprint string) !string {
+	held := t.store.lock(false)!
+	defer { held.release() }
+	mut db := t.store.load()!
+	defer { db.close() }
+	return t.store.organization_ssh_inventory(&db, fingerprint)
+}
+
+fn (t Tool) organization_ssh(command string, args []string) ! {
+	if args.len != (if command == 'ssh-enroll' { 3 } else { 1 }) {
+		usage()
+	}
+	public_input := match command {
+		'ssh-enroll' { accountcore.read_ssh_ca_fd(0)! }
+		'ssh-check-certificate' { accountcore.read_ssh_certificate_fd(0)! }
+		'ssh-revoke-reviewed' { accountcore.read_ssh_reconciliation_fd(0)! }
+		else { '' }
+	}
+	held := t.store.lock(command in ['ssh-enroll', 'ssh-revoke', 'ssh-revoke-reviewed'])!
+	defer { held.release() }
+	db := t.store.load()!
+	user := db.user(args[0]) or { return error('no user ${args[0]}') }
+	match command {
+		'ssh-enroll' {
+			t.store.enroll_organization_ssh(user, args[1], public_input, args[2])!
+			println('enrolled ${user.name} (${user.uid}) as ${args[1]} with ${args[2]}')
+		}
+		'ssh-revoke' {
+			t.store.clear_organization_ssh(user)!
+			println('revoked organization SSH access for ${user.name} (${user.uid})')
+		}
+		'ssh-snapshot' {
+			print(t.store.organization_ssh_snapshot(user)!.encode())
+		}
+		'ssh-revoke-reviewed' {
+			reviewed := accountcore.parse_ssh_directory_absence(public_input)!
+			current := t.store.organization_ssh_snapshot(user)!
+			if current != reviewed {
+				return error('reviewed SSH enrollment differs from the current account enrollment')
+			}
+			t.store.clear_organization_ssh(user)!
+			println('revoked reviewed organization SSH access for ${user.name} (${user.uid})')
+		}
+		'ssh-check-certificate' {
+			enrolled, identity := t.store.organization_ssh_identity(user)!
+			if !enrolled {
+				return error('account has no organization SSH enrollment')
+			}
+			now := time.utc().unix()
+			if now < 0 { return error('system clock is before the certificate epoch') }
+			certificate := identity.check_certificate(public_input, u64(now))!
+			println('${user.name}\t${user.uid}\t${identity.principal}\t${identity.fingerprint}\tserial=${certificate.serial}\tvalid-after=${certificate.valid_after}\tvalid-before=${certificate.valid_before}\tcritical-options=${certificate.critical_options}')
+		}
+		else {
+			enrolled, identity := t.store.organization_ssh_identity(user)!
+			if enrolled {
+				println('${user.name}\t${user.uid}\t${identity.principal}\t${identity.fingerprint}')
+			} else {
+				println('${user.name}\t${user.uid}\tnot enrolled')
+			}
+		}
 	}
 }
 
@@ -355,6 +471,24 @@ fn main() {
 		'check' {
 			tool.store.load() or { fail(err.msg()) }
 			println('vinix-account: the account database is consistent')
+		}
+		'ssh-snapshot-batch' {
+			output := tool.organization_ssh_snapshot_batch(rest) or {
+				fail(err.msg())
+				return
+			}
+			print(output)
+		}
+		'ssh-snapshot-inventory' {
+			if rest.len != 1 { usage() }
+			output := tool.organization_ssh_inventory(rest[0]) or {
+				fail(err.msg())
+				return
+			}
+			print(output)
+		}
+		'ssh-enroll', 'ssh-status', 'ssh-revoke', 'ssh-snapshot', 'ssh-revoke-reviewed', 'ssh-check-certificate' {
+			tool.organization_ssh(command, rest) or { fail(err.msg()) }
 		}
 		else {
 			usage()

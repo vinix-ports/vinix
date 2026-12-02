@@ -2053,6 +2053,9 @@ activity.energy.battery
 activity.energy.current
 電流: {0} A
 -----
+activity.energy.package_power
+CPU パッケージの消費電力 (RAPL): {0}
+-----
 activity.energy.power
 バッテリー電力: {0} W
 -----
@@ -2320,6 +2323,33 @@ activity.view.resources
 activity.view.startup
 起動
 -----
+activity.view.groups
+グループ
+-----
+activity.groups.scope
+GPU 時間は計測したメンバーの値
+-----
+activity.groups.skipped
+除外したプロセス: {0}
+-----
+activity.groups.live_count
+直接 / 配下
+-----
+activity.groups.sampled_count
+計測したプロセス
+-----
+activity.groups.rss
+計測した RSS
+-----
+activity.groups.live_memory
+計上メモリ
+-----
+activity.groups.live_cpu
+グループの CPU 時間
+-----
+activity.groups.sampled_cpu
+計測した CPU 時間
+-----
 activity.startup.launch_ms
 {0} ms
 -----
@@ -2374,6 +2404,33 @@ activity.inspector.io.unavailable
 activity.inspector.io.unknown
 不明
 -----
+activity.inspector.diagnostics
+履歴
+-----
+activity.inspector.resource_group
+リソースグループ：{0}
+-----
+activity.inspector.exited
+プロセスは終了しました。保存したデータを表示しています。
+-----
+activity.inspector.history
+最近のアクティビティ
+-----
+activity.inspector.history_time
+記録を開始してから {0}
+-----
+activity.inspector.history_usage
+CPU 時間 {0} · GPU 時間 {1} · メモリ {2}
+-----
+activity.inspector.final_usage
+終了時 · CPU 時間 {0} · GPU 時間 {1} · 最大メモリ {2}
+-----
+activity.inspector.history_counters
+受信 {0} B · 送信 {1} B · イベントによる再開 {2}
+-----
+activity.inspector.idle_dispatches
+アイドルからの実行回数 {0}
+-----
 activity.search.done
 検索を閉じる
 -----
@@ -2400,6 +2457,15 @@ activity.history.clear
 -----
 activity.history.cleared
 リソース履歴を消去しました
+-----
+activity.history.keep
+リソース履歴を保存
+-----
+activity.history.stop
+履歴の保存を停止
+-----
+activity.history.unavailable
+プライベートなリソース履歴を利用できません
 -----
 activity.filter.inactive
 非アクティブなプロセス
@@ -5102,3 +5168,132 @@ settings.pointer.failed
 -----
 settings.pointer.restart
 ポインタの速度を変更するにはデスクトップを再起動してください。
+-----
+tray.share.title
+画面共有
+-----
+tray.share.active_short
+画面共有中
+-----
+tray.share.description
+別の端末にデスクトップを表示します。
+-----
+tray.share.invite
+SSH 接続を受け付ける
+-----
+tray.share.waiting
+SSH 接続を待っています。
+-----
+tray.share.cancel
+接続待ちを取り消す
+-----
+tray.share.viewer
+このアカウントに接続がありました。
+-----
+tray.share.confirm
+接続先に画面を共有しますか？
+-----
+tray.share.approve
+画面を共有
+-----
+tray.share.deny
+拒否
+-----
+tray.share.active
+表示のみで画面を共有しています。
+-----
+tray.share.stop
+共有を停止
+-----
+tray.share.failed
+画面共有ソケットを開けませんでした。
+-----
+tray.share.control
+操作も共有
+-----
+tray.share.control_active
+キーボードとポインタを操作できます。
+-----
+tray.share.control_short
+操作共有中
+-----
+tray.share.text.send
+コピーしたテキストを送信
+-----
+tray.share.text.receive
+接続先のテキストを受信
+-----
+tray.share.text.discard
+接続先のテキストを破棄
+-----
+tray.share.text.copy
+接続先のテキストをコピー
+-----
+tray.share.text.waiting
+接続先のテキストを待っています。
+-----
+tray.share.text.failed
+テキストを転送できませんでした。
+-----
+tray.share.file.offer
+ファイルを提供
+-----
+tray.share.file.cancel
+提供を取り消す
+-----
+tray.share.file.waiting
+ダウンロード待ちです。
+-----
+tray.share.file.sending
+ファイルを送信中…
+-----
+tray.share.file.complete
+ファイルを送信しました。
+-----
+tray.share.file.failed
+ファイルの送信に失敗しました。
+-----
+tray.share.file.invalid
+8 MiB 以下の通常ファイルを選択してください。
+-----
+tray.share.upload.receive
+ファイルを受信
+-----
+tray.share.upload.cancel
+ファイルの受信を中止
+-----
+tray.share.upload.waiting
+ファイルを待っています。
+-----
+tray.share.upload.ready
+ファイルを保存できます。
+-----
+tray.share.upload.save
+受信したファイルを保存
+-----
+tray.share.upload.invalid
+自分のフォルダーで新しい名前を選んでください。
+-----
+tray.share.upload.failed
+受信に失敗したか、時間切れです。
+-----
+tray.share.upload.saved
+受信したファイルを保存しました。
+-----
+tray.share.audio.allow
+音声を1回受信
+-----
+tray.share.audio.cancel
+音声を中止
+-----
+tray.share.audio.waiting
+音声を待っています。
+-----
+tray.share.audio.playing
+音声を再生しています。
+-----
+tray.share.audio.complete
+音声を再生しました。
+-----
+tray.share.audio.failed
+再生に失敗したか、時間切れです。

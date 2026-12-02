@@ -1140,7 +1140,7 @@ fn (mut a FilesContextApp) key_input(input string) {
 }
 
 fn (mut a FilesContextApp) close_app() {
-	if a.thumbnail_worker > 0 { C.kill(a.thumbnail_worker, C.SIGTERM); mut status := 0; C.waitpid(a.thumbnail_worker, &status, C.WNOHANG); a.thumbnail_worker = 0 }
+	if a.thumbnail_worker > 0 { C.kill(a.thumbnail_worker, C.SIGTERM); mut status := i32(0); C.waitpid(a.thumbnail_worker, &status, C.WNOHANG); a.thumbnail_worker = 0 }
 	unsafe { a.thumbnail_directory.free() }
 	a.thumbnail_directory = ''
 	unsafe { a.document_request.free() }
@@ -1619,7 +1619,8 @@ fn (mut d Desktop) render_desktop_file_icons() {
 	if !desktop_directory_state.loaded && !d.refresh_desktop_directory() {
 		return
 	}
-	rows := shortcut_rows_for_height(d.canvas.height, d.taskbar_height())
+	rows := d.shortcut_rows()
+	top := d.shortcut_grid_top()
 	theme := d.theme()
 	rename_name := if desktop_directory_state.rename_path.len > 0 {
 		file_path_name(desktop_directory_state.rename_path)
@@ -1632,7 +1633,7 @@ fn (mut d Desktop) render_desktop_file_icons() {
 		column := slot / rows
 		row := slot % rows
 		x := shortcut_left + column * (shortcut_width + shortcut_gap)
-		y := shortcut_top + row * (shortcut_height + shortcut_gap)
+		y := top + row * (shortcut_height + shortcut_gap)
 		if x + shortcut_width > d.canvas.width {
 			break
 		}

@@ -1,0 +1,406 @@
+# System diagnostics
+
+Vinix desktop images install `vinix-diagnostics`. The command reads the
+system journal for root and the current user's session journal for ordinary
+accounts. Root can select its own session journal with `--session`.
+
+```sh
+vinix-diagnostics show
+vinix-diagnostics export > diagnostics.json
+vinix-diagnostics show --system
+vinix-diagnostics show --session
+vinix-diagnostics show --system --current-boot
+vinix-diagnostics export --current-boot
+```
+
+`show` displays schema version 1 JSON Lines records, in journal order. Each
+record carries an event type, component identifier, Unix time, monotonic
+uptime in milliseconds, and any applicable process ID and numeric detail.
+On supported kernels new records also carry `boot_id`, the UUID in
+`/proc/sys/kernel/random/boot_id`. Security event and seccomp audit snapshots
+print the same UUID without hyphens. The UUID stays fixed when the wall clock
+changes and changes at the next kernel boot.
+For a signal death, the detail is the signal number. For an unsuccessful
+ordinary exit, it is the exit code. `service_exited` gives the wait status
+as seen by the supervisor. A `service_started` record means that its
+guardian was spawned, and a `service_stop_timeout` means that supervision
+escalated from termination to killing its process group.
+
+Root's `/var/log/vinix-diagnostics` records the start of desktop boot,
+graphical manager startup failures and abnormal greeter/compositor exits.
+The boot helper observes the console entering graphics mode. It reports
+a missing first frame at 45 and 90 seconds while the console is observable
+and records a probe failure if the console does not supply a mode. The
+existing ARM watchdog can still request a kernel thread dump on the console.
+An account's `$HOME/.vinix-diagnostics` records lifecycle events for the
+services managed by its session broker and failures of applications started
+by the compositor over its native application protocol or hosted X11 bridge.
+
+The managed OpenSSH listener reports to the system journal with component
+`sshd`. The supervisor records the listener PID after it passes its startup
+check. It records the wait status when the listener exits, including exits
+during a status request or an administrator stop. A forced shutdown adds
+`service_stop_timeout` when the supervisor sends SIGKILL. A failed start
+records `service_start_failed` with zero for the PID and detail. Reload records
+carry the listener PID. `service_reload_requested` means the kernel accepted
+the supervisor's SIGHUP.
+`service_reload_failed` has detail 1 for failed configuration or key validation
+and 2 when the supervisor could not signal its listener. The existing authorization
+audit records the actor and outcome separately. System export includes only the
+aggregate event counts.
+[Managed OpenSSH verification](../tests/network/managed-ssh/README.md)
+
+The compositor records a signal or nonzero exit when it has the child's
+wait status before sending cleanup signals. A child still running after the
+compositor's request write, response read or shutdown deadline produces
+`application_request_timeout`, `application_response_timeout` or
+`application_exit_timeout`. The record identifies the installed application
+and its PID. The numeric detail is the deadline in milliseconds. A timeout
+requires an expired deadline and a surviving child.
+The compositor closes the affected window's channel and reaps the child,
+escalating termination when the child ignores the initial signal.
+
+The hosted X11 bridge sends the wait status of its direct application or
+launcher to the desktop through a private pipe. The desktop records a crash
+or nonzero exit observed before bridge shutdown, using the installed app
+identifier or `hosted-package` for a signed package launch. A bridge failure
+without an application report uses `x11-host`. Reports contain no package
+arguments, document paths, or X11 authority data. Older bridges can still
+launch apps. They provide only their own exit status. A quiet X11 surface
+alone is insufficient to determine whether an application has hung.
+
+A bridge with health reporting enabled announces a private nonblocking
+request channel after startup. The desktop sends one probe at a time. The
+bridge acknowledges it after an `XSync` round trip on its authenticated X
+server connection. If the bridge is still alive and the reply is absent
+after five seconds, the session journal records `application_response_timeout`
+with component `x11-host`, the bridge PID, and `5000` as the detail. A delayed
+reply permits the next probe ten seconds later. An unannounced older bridge,
+normal window closure, or a vanished channel starts no new deadline.
+This measures the bridge and its X server connection. A hosted application
+can stall while the server continues to respond.
+[Xlib output buffer and synchronization](https://xorg.freedesktop.org/archive/current/doc/libX11/libX11/libX11.html#Handling_the_Output_Buffer)
+
+For a visible hosted window that advertises `_NET_WM_PING`, the bridge checks
+for a matching reply while it continues to confirm X server progress. If the
+client misses five seconds, the journal records one
+`application_response_timeout` for its hosted component with PID `0` and
+detail `5000`. A valid reply resumes monitoring. Window replacement, closure,
+and interrupted X server progress cancel a pending deadline.
+[Hosted application responsiveness](../tests/wine-host/README.md#hosted-application-responsiveness)
+
+Each scope keeps at most two 256 KiB journal files. The directories are
+mode `0700` and the files are mode `0600`, with owner and link checks on
+open. Interrupted records are skipped. A read uses a bounded snapshot of
+both files. The journal survives boots when its backing filesystem does.
+If the directory, file, or lock is unavailable, the producer reports the
+failure locally and continues.
+
+`--current-boot` limits `show` and `export` to records with the current
+kernel UUID. Use unfiltered commands for older or untagged records. A kernel
+without a boot UUID can still write and read untagged records. The filter
+requires a readable boot UUID.
+
+`export` emits only a schema version and aggregate counts by event type for
+the selected scope. The output contains no times, identifiers, paths, exit
+codes or process IDs. Kernel messages, command arguments, environment
+variables, application stdout and credentials are outside the journal schema.
+Application reports come from the desktop's owned process channels.
+
+## Inspect a process or thread
+
+Use `inspect` for a single observation of a native, hosted or unsupervised
+process. Select the process leader by default or supply one of its thread IDs.
+
+```sh
+vinix-diagnostics inspect 2471
+vinix-diagnostics inspect 2471 --thread 2476
+```
+
+The command prints a version 1 JSON object with `pid`, `tid`, `threads` and
+the sampled scheduling `state`. `syscall_number` gives the architecture's
+call number when a stable in-flight sample is available.
+The state and the syscall are sampled separately. A sleeping task can have
+no published syscall, and a sleeping state alone is normal for much software.
+
+The command uses the kernel's existing process-inspection credentials,
+namespace, mandatory access and dumpability checks. It keeps the selected
+task's syscall descriptor open across collection. The kernel rejects a
+sample if the task exits, exec replaces it or its number is reused. Inspect
+prints only the listed fields and erases the temporary raw read buffers. Its
+output stays separate from the diagnostic journals and aggregate exports.
+[Process inspection on Vinix](../tests/process-inspection/README.md#blocked-syscall-snapshots)
+
+### Observe a task over time
+
+Use `observe` to investigate a suspected stall. It takes an initial snapshot,
+then samples the same task once per second for the requested 1 to 30 seconds.
+
+```sh
+vinix-diagnostics observe 2471 5
+vinix-diagnostics observe 2471 --thread 2476 5
+vinix-admin diagnostics observe 2471 5
+```
+
+The version 1 JSON report contains a `samples` array. Each entry has an
+`elapsed_ms` timestamp relative to the start of the observation and a `task`
+object in the same format as `inspect`. Repeated sleeping samples with the
+same syscall number can help identify a wait. Normal idle tasks can also show
+that pattern.
+
+Each sample rechecks access through the original task descriptor. If a sample
+fails because the target exited, replaced its image, or became inaccessible,
+the command fails without printing a partial report. The samples stay out of
+the diagnostic journals and aggregate export.
+
+### Sample a user stack
+
+Use `stack` when investigating a blocked process or thread. It needs a kernel
+with `/proc/PID/user_stack` support and uses the same credentials as its caller.
+
+```sh
+vinix-diagnostics stack 2471
+vinix-diagnostics stack 2471 --thread 2476
+vinix-admin diagnostics stack 2471
+```
+
+The version 1 JSON object reports `pid`, `tid`, `status` and `frames`.
+`sampled` gives up to 16 hexadecimal instruction addresses in walk order,
+starting with the user program counter saved at syscall entry. `running` means
+the kernel had no stable in-flight sample. `unavailable` means it could not
+validate the initial frame. Both outcomes give an empty frame list.
+The walk is best effort and may stop early when the program omits frame
+pointers or a frame is unreadable. The command prints to the caller's output
+and keeps the addresses out of journal records and aggregate export. Use the
+offline symbolizer with the map and exact ELF bytes from the sampled process
+to resolve addresses to function names and offsets. With embedded DWARF,
+`--source-lines` adds file, line and column.
+[Kernel stack sampling](../tests/process-inspection/README.md#blocked-user-stack-samples) · [Offline symbolization](user-stack-symbolization.md)
+
+### Review recent process failures
+
+```sh
+vinix-diagnostics failures
+vinix-admin diagnostics failures
+```
+
+The command lists recent signal deaths and nonzero exits, including programs
+started outside Vinix supervision. The version 1 JSON report gives each PID,
+its boot-local `accounting_id`, uptime in milliseconds, and the signal or exit
+code. The kernel keeps the latest 256 process exits across the system for the
+current boot and filters the snapshot using the caller's process-inspection
+permissions. A signal can reflect an intentional stop by another process.
+Only the local command's output contains this report.
+
+### Read retained user crash stacks
+
+```sh
+vinix-diagnostics crashes
+vinix-admin diagnostics crashes
+```
+
+When an unhandled userspace CPU exception ends a dumpable process, the
+kernel takes a bounded sample before releasing its address space. This also
+works for programs launched outside desktop supervision. The first address
+is the saved userspace instruction pointer. If resident, the readable
+frame chain contributes up to 15 more validated executable addresses.
+Catchable faults that were handled, asynchronous signals, and non-dumpable
+processes are outside this collection.
+
+The read-only command returns version 1 JSON. Each record contains the
+PID, signal, boot-local `accounting_id`, uptime in milliseconds, and the
+addresses. Use the accounting ID to match a record to the exit summary.
+The same process-inspection coverage applies on every read, including UID,
+PID namespace and mandatory-domain checks. Records share the kernel's
+256-entry boot-local exit ring. The address lists appear only in this local
+report. The best-effort frame walk can return just the initial address.
+
+## Verification
+
+Run the journal's native tests and the desktop service integration suite.
+
+```sh
+v -cc clang -gc none -manualfree -d track_heap -stats \
+  -o /tmp/vinix-diagnostics-test desktop/diagnosticlog/store_test.v
+v -nocache run desktop/tools/test-services.v
+```
+
+The QEMU fixture exercises the production CLI and boot helper alias against
+the real kernel. It verifies first-frame detection using the console graphics
+mode transition, checks the ordinary user's access boundaries, and confirms
+that local reports and export preserve their respective scopes.
+
+```sh
+v -nocache -path '@vlib|@vmodules|tests/hardware-platform' \
+  run tests/diagnostics/run.v --arch aarch64 --kernel /path/to/kernel --scenario diagnostics
+```
+
+Use `--arch x86_64` and an x86_64 kernel for the same scenario on amd64.
+The controller uses the [hardware test compiler and emulator options](../tests/hardware-platform/README.md).
+
+Use `--scenario process-diagnostics` with a kernel that supports blocked
+syscall and user-stack snapshots. The guest samples a pipe-blocked process
+and thread as UID 1000, checks a stopped process and verifies permission
+refusal for a root-owned process and a same-user process with dumpability
+disabled. It also checks exited-task refusal, compares the frames with the
+corresponding kernel sample, and checks that stack collection leaves aggregate
+export unchanged. The syscall summary omits registers and arguments. The guest
+also verifies that the retained failure report gives the ordinary account its
+reaped signal and nonzero exit, excludes normal, foreign-owned and non-dumpable
+exits, and keeps the aggregate journal private.
+
+Before stack sampling was added, `process-diagnostics` and `diagnostics`
+passed on AArch64 HVF and x86-64 TCG on December 1, 2026. The userspace
+source base was `b7a4e8087`.
+The retained workspaces contain the tested source patch, kernels, build
+outputs and serial logs. Their verified inventory receipts are stored beside
+each workspace under `~/.local/state/vinix/`.
+
+| Architecture | Workspace | Inventory receipt SHA-256 |
+| --- | --- | --- |
+| AArch64 | `pdi18a4` | `d06e4e854f5f99e545e99710938c6344954cc32aa43d16d9c758210dd141da52` |
+| x86-64 | `pdi18x4` | `1325ada179bd2ea8f0e19de276e5b39997553df90c9fb8447bceb08984cb4631` |
+
+Both scenarios passed again with stack reporting in `c69c7fb04` on
+AArch64 HVF and x86-64 TCG. The four focused host tests passed under
+AddressSanitizer and UndefinedBehaviorSanitizer. The QEMU runs used the
+previously qualified stack-sampling kernels, and each ELF matched its
+retained kernel checksum. The complete runner workspaces and host sanitizer
+log are in `~/.local/state/vinix/section18-diagnostic-stack/stack-diagnostics-workspace.tar.gz`.
+The archive was compared with the original workspace and has SHA-256
+`a3599bc3dfb53e6d39dfc84a12f31df33f7b2c22b60713aad28e2accd12082ea`.
+[Kernel qualification](../tests/process-inspection/README.md#blocked-user-stack-samples)
+
+Revision `f70ddc9b9` added the retained failure report and passed
+`process-diagnostics` on AArch64 HVF and x86-64 TCG. The wait-status parser
+passed AddressSanitizer and UndefinedBehaviorSanitizer checks. The native
+service build and all 92 Activity Monitor host checks also passed. The
+AArch64 Activity app was cross-compiled and published after the app builder
+used `TMPDIR` for its large temporary source tree.
+
+The complete runner workspaces, source changes, host logs and published
+Activity executable are in
+`~/.local/state/vinix/section18-retained-failures/retained-failure-workspace.tar.zst`.
+The saved archive was decoded and its contents matched the original
+workspace. Its SHA-256 is
+`90240657e5e798a8a3b42a2c05914ef01eb042de5c0dfb05599de30c0976ec55`.
+
+The retained crash stacks in revision `85ad0193e` passed
+`process-diagnostics` and `diagnostics` on AArch64 HVF and x86-64 TCG.
+The guests matched the initial address to the faulting function and the
+accounting identity to the retained exit summary. An ordinary account only
+saw its own eligible crash. Non-dumpable processes, including one queried
+by root, and the same signal delivered asynchronously produced no stack.
+The aggregate journal output was compared before and after the checks. The
+AArch64 breakpoint produced seven validated frames and the x86-64 illegal
+instruction produced one. All three native diagnostics test suites passed.
+
+The verified complete workspaces, kernel ELFs, generated C, source patch,
+and logs are in `~/.local/state/vinix/section18-crash-stack/crash-stack.tar.zst`.
+The decoded archive matched every source workspace entry and its metadata.
+The compressed SHA-256 is
+`c4b7089f0825819c4f692ddde90f6cf6cb39c78d152d3476d603f1eb06f30190`.
+
+The desktop's app-process integration fixture also has an
+`--app-diagnostics-integration` mode. It launches real children that die,
+fail or stop communicating at selected points. It checks that a successful
+close, an application error reply and a closed pipe alone produce no failure
+report. It verifies the journal and redacted counts after automatic cleanup.
+The host app-process integration in `desktop/tools/test-new-utilities.sh`
+runs these checks. When a static Linux build of the same fixture is available,
+set `VINIX_APP_DIAGNOSTICS_BINARY` to its absolute path for the QEMU command
+above. The guest requires the app-process assertions to pass as UID 1000.
+
+The hosted desktop fixture in `tests/wine-host/desktop-check.v` launches real
+bridge stand-ins through the production launcher and checks crash, nonzero
+exit, malformed status, explicit close, missing and delayed probe replies,
+older bridges and redacted aggregation. Rebuild `vinix-wine-host` along with
+the desktop to use hosted client status and bridge health reporting.
+The [Wine host status check](../tests/wine-host/README.md) also exercises the
+generated bridge functions with real wait statuses, a closed reader, and an
+instrumented Xlib round trip.
+
+On 2026-12-01, both bridge architectures built and the native status check
+passed. An isolated desktop fixture linked without sanitizers passed the
+hosted diagnostics assertions. The broader Wine host sanitizer run hit the
+same null-call fault on the candidate and baseline `b065a3c0c`. The generated
+code, ELF files and logs are in
+`~/.local/state/vinix/section18-hosted-diagnostics.7FofYi`. The verified adjacent
+`.inventory.json` has SHA-256
+`536f47fc6df8fc6919d53ab07062877d1366cca6f126c1b0f45e09f1bae13454`.
+
+The bridge health fixture passed on 2026-12-01 with the updated hosted
+desktop test under AddressSanitizer and UndefinedBehaviorSanitizer. The
+generated bridge check verified the synchronization call and a peer closing
+before the reply. Both target bridge binaries built. The generated code,
+binaries, and logs are in `~/.local/state/vinix/section18-x11-health.mbHkXX`.
+The verified adjacent `.inventory.json` has SHA-256
+`aec4cf9c92f17651932eb977ad6d671246d8adf2088a31b0ed2451e1f647d846`.
+
+Native AArch64 and x86-64 guests also ran an authenticated X11 bridge and
+`xclock`. A diagnostic test entry drove the desktop's production launch,
+health polling and journal code under UID 1000. Pausing Xvfb caused one
+round-trip timeout, resuming it let the probe recover, and signaling `xclock`
+produced a correctly attributed crash report. The fixture also checked
+private-surface cleanup and redacted export.
+[Native hosted X11 diagnostics](../tests/wine-host/README.md#native-guest-diagnostics)
+
+The native journal tests passed on 2026-12-01, including zero retained
+bytes across 100 repeated reports. The desktop service integration suite
+recorded a real supervised process death. The QEMU scenario passed on
+both architectures with the guest programs built from this change. The
+kernel inputs, media, serial receipts and `SHA256SUMS` are under
+`~/.local/state/vinix/section18-diagnostics-arm64` and
+`~/.local/state/vinix/section18-diagnostics-amd64`.
+
+The application fixture passed on the host and as UID 1000 under native
+AArch64 and x86_64 QEMU. The broader host app suite hit a Files first-build
+timeout on both the candidate and baseline `5d887ec00`. The complete retained
+workspaces, including the kernels, guest binaries, exact source patch against
+that baseline, and host comparison logs, are under `~/.local/state/vinix`.
+
+| Architecture | Workspace | Inventory SHA-256 |
+| --- | --- | --- |
+| AArch64 | `section18-app-diagnostics-arm64-qualified` | `10588f5c3cc641e5c7ac425c08f742e74144df2ba0c8a35487d3174199dce3a5` |
+| x86_64 | `section18-app-diagnostics-amd64-qualified` | `ba7152ed8acf4aacc88ac285527be511ed07a332545a303b41c38f5f05887f91` |
+
+### Task observation qualification
+
+Revision `2d19db05c` passed `diagnostics` and `process-diagnostics` on
+AArch64 HVF and x86-64 TCG with the retained `85ad0193e` kernels. Both
+guests sampled an ordinary user's blocked process and thread, rejected
+a foreign process, and exited without a partial report when the target
+disabled dumpability during collection. Aggregate export matched before and
+after. Four native test files passed, including duration and arity checks.
+
+The complete runner workspaces, source patch, test logs and kernel digests are
+in `~/.local/state/vinix/section18-task-observation/task-observation.tar.zst`.
+Its SHA-256 is `2cfb730c2d6358826c3397fd482c1b42807058af143eeef2355237452951aba0`.
+The decoded archive matched the workspace's paths, file bytes, modes, types
+and link targets.
+
+The standard desktop service builder also staged static diagnostics binaries
+for both architectures and installed the boot alias. Its full build outputs,
+staged files and checksums are in `desktop-service-staging.tar.zst` beside the
+guest archive. Its SHA-256 is
+`857a90e6da1b16054b82ed7f5dcb1765608b7e21241aefb57569774ace41fb21`.
+
+### Boot identity qualification
+
+The scoped `b0e1f36bf` change on `c3a878226` passed the `diagnostics`,
+`process-diagnostics`, `audit` and `admin` scenarios on AArch64 and x86-64
+QEMU. Both guests verified a read-only UUID with offset reads, matched both
+security rings, and kept the UUID across a guest wall-clock step. The private
+journal retained legacy records, the current boot filter omitted historical
+records, and export omitted the identifier. Another AArch64 boot produced a
+different UUID. The standard desktop service builder staged both targets.
+
+The first AArch64 run exposed excessive stack use while copying a security
+event snapshot. The final kernel reserves one ring copy, with each retained
+record initialized by the copy. The archive includes the fault witness, final
+disassembly, both kernels, source patch, native tests and guest workspaces.
+
+The decoded archive matched the original paths, file bytes, modes, types and
+link targets. It is at
+`~/.local/state/vinix/section18-boot-identity/boot-identity.tar.zst`.
+Its SHA-256 is `d5ab9d020f562c803d00365e6ff37f944192a4ae6fc5e1f5e0cfae163ee3705e`.

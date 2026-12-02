@@ -334,9 +334,10 @@ This mode uses the four base arguments and a separate SDK, with commands under
 `bin`, native musl and other runtime libraries under `lib`, and the complete
 compiler/modules/data closure needed by the selected tools. `lib/libc.so` must
 be an ordinary file. Internal relative tool aliases are preserved. Selected
-executables must be native ELF64 without set-ID bits; escaped aliases, wrong
-architectures, duplicate/unknown profiles and incomplete option pairs are
-refused before creating state. The current reference catalog is:
+executables must be native ELF64 without set-ID bits. The pinned `tsc` and
+`npm` JavaScript entries run through the pinned `node` binary. Escaped aliases,
+wrong architectures, duplicate/unknown profiles and incomplete option pairs
+are refused before creating state. The reference catalog is:
 
 | Profile | Required `bin` entries |
 | --- | --- |
@@ -345,6 +346,8 @@ refused before creating state. The current reference catalog is:
 | `cmake` | `cmake`, `ninja`, `cc`, `sh` |
 | `sqlite` | `sqlite3` |
 | `node` | `node` |
+| `typescript` | `node`, `tsc`, with the matching TypeScript package |
+| `npm` | `node`, `npm`, with the matching npm package |
 | `go` | `go`, with its matching standard library and native compiler subprograms |
 | `java` | `java`, `javac`, `jar`, with a complete matching JDK |
 | `http` | `busybox`, with the HTTP applet, Basic authentication and CGI support |
@@ -373,6 +376,9 @@ must contain the expected `42`. Reports retain workspace paths and timestamps;
 their contents are validated independently rather than required to hash equally.
 Missing tools, failed projects and differing artifacts fail the gate. Failed
 runs retain version/command diagnostics and the failed build receipt.
+
+See the [JavaScript gate](node.md) for prepared Node.js SDK inputs and native
+Node, TypeScript and npm receipts.
 
 The [minimal server builder](../../tools/development/build-http.v) prepares
 BusyBox 1.36.1 from a pinned archive with the required HTTP/Basic-auth/CGI
@@ -512,11 +518,8 @@ Both architectures committed/rolled back transactions, reopened the database
 and checked integrity as UID 1000. All fresh-workspace database artifacts had
 hash `fd435e2532e289f73d37c4363ce05638e0bd33156e8e0345b72906c06b86e7d0`.
 The prepared SQLite binaries/runtime come from the existing
-[pinned upstream input build](../packages/sqlite-profile-check.md). These are
-developer reference projects; the package suite separately qualifies WAL and
-application lifecycle workflows. CMake, Node, native x86 build systems and
-production server/SSH/CI workloads retain their own acceptance gates. The later
-CMake acceptance below closes its tested AArch64 reference-project gate.
+[pinned upstream input build](../packages/sqlite-profile-check.md). The package
+suite separately qualifies WAL and application lifecycle workflows.
 
 The maintained [CMake SDK stager](../../tools/development/stage-cmake.v) adds a
 prepared native CMake executable, its module tree and recursively inspected
@@ -554,9 +557,10 @@ and copied runtime pin is
 `e0d2f13520308dadb5acc290783a19018f4b3deb3aea4fc2824b8644b9fb8c1f`.
 The CMake module-tree pin is
 `28e42bb5ce0f2ea9f62fa42d5c2bbe121638ec3e423c0dc29ac81d7f576fa5b2`.
-This qualifies the tested C project and compiler/runtime tuple. Wider CMake
-project and platform support, Node, native x86 build systems and the remaining
-language/IDE/server gates stay open.
+This qualifies the tested C project and compiler/runtime tuple. The
+[x86-64 CMake and Ninja report](cmake.md) records the corresponding reference
+projects and reproducible SDK staging for Alpine's x86-64 toolchain. Wider
+CMake project and platform support retains its own acceptance gates.
 
 The maintained [Go SDK stager](../../tools/development/stage-go.v) imports an
 existing overlay's `usr/lib/go` and ordinary `lib/ld-musl-ARCH.so.1` into a
@@ -654,6 +658,8 @@ excluded before copying. The SDK is prepared input, not downloaded or built by
 this controller. Compiler workloads receive 2 GiB of guest RAM.
 The musl loader link is normalized to its adjacent `libc.so`, so the copied
 SDK and runtime are portable closures that `vinix-build` can pin.
+The [x86-64 GCC and G++ setup](c-cpp.md#reproduce) stages a native compiler
+prefix from pinned Alpine packages for the same C and C++ gate.
 
 As UID/GID 1000, the fixture invokes `vinix-qualify --require-vinix` for `c,cpp`.
 Both projects must compile with symbols, create/join a thread, write/read a
@@ -984,3 +990,26 @@ The optional native Services broker lifecycle and quiescent persistent-home
 cold boots are covered above. Graphical service control, complete installed
 boot/login, comprehensive unmount busy accounting, broader
 server/SSH/CI projects and complete self-hosted builds remain open acceptance work.
+
+## Scheduled Go CI on x86-64
+
+On 1 December 2026 the scheduled native Go gate passed on x86-64 TCG
+with QEMU 11.1.3, the release kernel from
+`4c53fc9c383982d78a559a64872101225b9cdec4`, and the official Go 1.27.4
+Linux amd64 toolchain. The package matched the publisher's SHA-256
+`7226736c2339719cda28fbf3a54d71aa63bcefe376e98cef00034268dab24840`.
+[Go downloads](https://go.dev/dl/)
+
+Two fresh scheduled attempts as UID/GID 1000 each built and ran the Go
+project with isolated credentials. Both program and output file hashes
+matched. A third attempt refused a preexisting output directory and kept
+its sentinel intact. The host verified 24 records, including the scheduled
+attempt state, both artifact receipts, and the ordinary-account credential
+checks. The matching program SHA-256 was
+`b6094d3a83c3b81e31eae263f7a0ffc111345645ab3e7b11ace9502f79e5f581`.
+
+The exact tool pins, serial transcript, kernel, staged SDK and passing
+receipt are retained under
+`/Users/alex/.local/state/vinix/section17-ssh.LiCTbB`, with the guest in
+`go-ci-amd64`. Run the scheduled Go gate above with `x86_64`, the matching
+SDK and `VFLAGS=-enable-globals` for this revision of the guest fixture.

@@ -118,8 +118,9 @@ if [ "$MAKE_INITRAMFS" -eq 1 ]; then
         fi
     done
     if [ ! -x "$NETWORK_TOOLS_STAGING/usr/sbin/sshd" ] ||
-       [ ! -x "$NETWORK_TOOLS_STAGING/usr/lib/ssh/sshd-session" ]; then
-        echo "ERROR: network tools need OpenSSH server; run ./scripts/build-network-tools-amd64.sh first" >&2
+       [ ! -x "$NETWORK_TOOLS_STAGING/usr/lib/ssh/sshd-session.pam" ] ||
+       [ ! -s "$NETWORK_TOOLS_STAGING/etc/pam.d/vinix-sshd" ]; then
+        echo "ERROR: network tools need the PAM-enabled OpenSSH server; run ./scripts/build-network-tools-amd64.sh first" >&2
         exit 1
     fi
 fi
@@ -425,9 +426,20 @@ for app_name in vinix-files vinix-calculator vinix-terminal vinix-settings vinix
     ln -sf vinix-desktop "$STAGING/usr/bin/$app_name"
 done
 
+"$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/build-support/witty" \
+    x86_64 "$CLANG" "$SYSROOT" "$GCCLIB" "${VINIX_WITTY_CACHE:-$BUILD_DIR/witty}" "$STAGING"
+
 "$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/build-support/fusecode" \
     x86_64 "$V" "$CLANG" "$SYSROOT" "$UI2_SOURCE" \
     "${VINIX_FUSECODE_CACHE:-$BUILD_DIR/fusecode}" "$STAGING"
+
+vox_requirement=optional
+if [ "${VINIX_REQUIRE_VOX:-0}" = 1 ] ||
+   { [ "$MAKE_ISO" -eq 1 ] && [ -d "${VINIX_VOX_SOURCE:-$HOME/code/vox}" ]; }; then
+    vox_requirement=required
+fi
+"$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/build-support/vox/stage.v" \
+    x86_64 "$STAGING" "$vox_requirement"
 
 VINIX_UI2_SOURCE="$UI2_SOURCE" "$SCRIPT_DIR/build-support/run-v-tool.sh" \
     "$SCRIPT_DIR/desktop/tools/build-airdrop.v" amd64 "$STAGING/usr/bin/vinix-airdrop" \

@@ -30,6 +30,19 @@ ARCHIVE="alpine-minirootfs-${ALPINE_VERSION}-${ALPINE_ARCH}.tar.gz"
 ARCHIVE_PATH="$DOWNLOADS/$ARCHIVE"
 REPOSITORY_ROOT="$ALPINE_MIRROR/$ALPINE_BRANCH"
 
+DEVTOOLS_ONLY=0
+if [ "$#" -gt 0 ]; then
+    if [ "$#" -ne 1 ] || [ "$1" != --devtools-only ]; then
+        echo "usage: $0 [--devtools-only]" >&2
+        exit 2
+    fi
+    if [ "$ALPINE_DEVTOOLS" != 1 ]; then
+        echo "ERROR: --devtools-only requires VINIX_ALPINE_DEVTOOLS=1" >&2
+        exit 2
+    fi
+    DEVTOOLS_ONLY=1
+fi
+
 PYTHON_STAGING="${VINIX_PYTHON_STAGING:-$SCRIPT_DIR/build-aarch64-python/staging}"
 RUBY_STAGING="${VINIX_RUBY_STAGING:-$SCRIPT_DIR/build-aarch64-ruby/staging}"
 GO_STAGING="${VINIX_GO_STAGING:-$SCRIPT_DIR/build-aarch64-go/staging}"
@@ -98,8 +111,8 @@ fetch_alpine_indexes() {
 }
 
 stage_alpine_packages() {
-    local destination="$1" repository filename package_archive
-    shift
+    local destination="$1" layer="$2" repository filename package_archive
+    shift 2
 
     fetch_alpine_indexes
     "$SCRIPT_DIR/build-support/alpine-resolve" \
@@ -125,9 +138,42 @@ stage_alpine_packages() {
         rm -f "$destination/.PKGINFO" "$destination/.SIGN"* \
             "$destination/.trigger"* "$destination/.pre-"* "$destination/.post-"*
     done < "$BUILD_DIR/packages"
+
+    "$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/build-support/alpine-provenance.v" \
+        stage "$layer" "$destination" "$ALPINE_ARCH" "$REPOSITORY_ROOT" "$BUILD_DIR/packages" "$DOWNLOADS"
 }
 
+stage_devtools() (
+    local temporary
+    if [ "${SOURCE_DATE_EPOCH+x}" = x ]; then
+        umask 022
+    fi
+    echo "==> Staging Alpine's prebuilt C/C++ toolchain..."
+    rm -rf "$DEVTOOLS_STAGING"
+    mkdir -p "$DEVTOOLS_STAGING"
+    # The compact desktop extracts this archive instead of the complete base
+    # image, so include Vim and btop with their runtime dependencies.
+    stage_alpine_packages "$DEVTOOLS_STAGING" toolchain build-base vim btop
+    temporary="$(mktemp "$BUILD_DIR/.alpine-devtools.tar.XXXXXX")"
+    if [ "${SOURCE_DATE_EPOCH+x}" = x ]; then
+        if ! "$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/build-support/pack-devtools.v" \
+            "$DEVTOOLS_STAGING" "$temporary"; then
+            rm -f "$temporary"
+            return 1
+        fi
+    elif ! COPYFILE_DISABLE=1 tar --format=ustar -cf "$temporary" -C "$DEVTOOLS_STAGING" .; then
+        rm -f "$temporary"
+        return 1
+    fi
+    mv -f "$temporary" "$DEVTOOLS_ARCHIVE"
+)
+
 mkdir -p "$DOWNLOADS"
+if [ "$DEVTOOLS_ONLY" = 1 ]; then
+    stage_devtools
+    echo "    $DEVTOOLS_ARCHIVE"
+    exit 0
+fi
 if [ ! -f "$ARCHIVE_PATH" ]; then
     echo "==> Fetching Alpine ${ALPINE_VERSION} aarch64 minirootfs..."
     curl -fL --retry 3 \
@@ -147,22 +193,12 @@ echo "==> Staging the Alpine aarch64 userland..."
 rm -rf "$STAGING"
 mkdir -p "$STAGING"
 tar -xzf "$ARCHIVE_PATH" -C "$STAGING"
+"$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/build-support/alpine-provenance.v" \
+    stage-minirootfs "$STAGING" "$ALPINE_ARCH" "$REPOSITORY_ROOT" "$ARCHIVE_PATH" "$ALPINE_SHA256"
 
 if [ "$ALPINE_DEVTOOLS" = 1 ]; then
-    echo "==> Staging Alpine's prebuilt C/C++ toolchain..."
-    rm -rf "$DEVTOOLS_STAGING"
-    mkdir -p "$DEVTOOLS_STAGING"
-    # The compact desktop extracts this archive instead of the complete base
-    # image, so include Vim and btop with their runtime dependencies.
-    stage_alpine_packages "$DEVTOOLS_STAGING" build-base vim btop
+    stage_devtools
     merge_staging_tree "$DEVTOOLS_STAGING"
-    DEVTOOLS_ARCHIVE_TMP="$(mktemp "$BUILD_DIR/.alpine-devtools.tar.XXXXXX")"
-    if ! COPYFILE_DISABLE=1 tar --format=ustar -cf "$DEVTOOLS_ARCHIVE_TMP" \
-        -C "$DEVTOOLS_STAGING" .; then
-        rm -f "$DEVTOOLS_ARCHIVE_TMP"
-        exit 1
-    fi
-    mv -f "$DEVTOOLS_ARCHIVE_TMP" "$DEVTOOLS_ARCHIVE"
 else
     echo "==> Skipping guest development tools (VINIX_ALPINE_DEVTOOLS=0)"
     : > "$BUILD_DIR/packages"
@@ -170,7 +206,7 @@ else
 fi
 
 echo "==> Staging Zsh, Vim, btop, and Oh My Zsh..."
-stage_alpine_packages "$STAGING" zsh vim btop
+stage_alpine_packages "$STAGING" utilities zsh vim btop
 "$SCRIPT_DIR/build-support/stage-oh-my-zsh.sh" "$STAGING" "$DOWNLOADS"
 
 # Vinix starts /sbin/init directly. Keep the base userland entirely Alpine:
@@ -302,6 +338,14 @@ if [ -d "$X11_STAGING/usr/bin" ] && [ -f "$X11_STAGING/usr/bin/Xorg" ]; then
 
     # Fontconfig
     cp -a "$X11_STAGING/etc/fonts" "$STAGING/etc/" 2>/dev/null || true
+
+    for receipt in alpine-x11.json alpine-x11-legacy-glx.json; do
+        source_receipt="$X11_STAGING/usr/share/vinix/provenance/$receipt"
+        if [ -f "$source_receipt" ]; then
+            mkdir -p "$STAGING/usr/share/vinix/provenance"
+            install -m644 "$source_receipt" "$STAGING/usr/share/vinix/provenance/$receipt"
+        fi
+    done
 
     # Xorg config
     mkdir -p "$STAGING/etc/X11"

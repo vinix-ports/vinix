@@ -1,0 +1,186 @@
+# Installed development qualification
+
+Run the qualification from the Vinix checkout. Supply a partition installer
+ISO and the matching root archive from the
+[native kernel qualification](native-kernel.md), each with its full SHA-256.
+The source revision is the full Vinix commit ID from which to build
+`util-vinix/lscpu`. For x86-64, add `--arch amd64` before the ISO path.
+The default is `arm64`.
+
+```sh
+build-support/source-tools/run install-qmp /path/to/vinix-qmp
+v -cc cc -path '@vlib|@vmodules|.|tools' run \
+  tests/native-guest-tools/development-installed-main.v \
+  /path/to/base.iso BASE_ISO_SHA256 /path/to/initramfs.tar.gz SDK_SHA256 \
+  VINIX_SOURCE_REVISION /path/to/vinix-qmp /path/to/new-state-dir
+```
+
+For the retained x86-64 SDK, verify the checksum of `run9-inputs.tar.zst`
+against its manifest and extract `run9/initramfs.tar` into private scratch
+storage.
+
+```sh
+zstd --long=29 -dc /path/to/run9-inputs.tar.zst | \
+  bsdtar -xOf - run9/initramfs.tar > /path/to/x86-sdk-root.tar
+```
+
+The controller needs QEMU, `sgdisk`, `bsdtar`, `xorriso`, `dd`,
+`debugfs` and a musl cross compiler for the target. Use `VINIX_DEBUGFS`,
+`CC_AARCH64` or `CC_AMD64` for tools in nonstandard locations. The state
+directory must be new, and its filesystem must support sparse files. The
+virtual target disk is 6 GiB. AArch64 macOS uses HVF.
+
+The controller stages the pinned Alpine GCC SDK, native V and
+`vinix-build` in a fixture ISO. It uses the
+[partition installer](../iso-partition-install/README.md) to reject an
+occupied target, install a VJFS root on the cleared partition, and compare both
+GPT copies and the unrelated partition. The installer boot creates the
+developer home on the installed disk and shuts down.
+
+The first boot with the ISO detached starts a new QEMU process with only
+the installed disk and networking disabled. The guest checks for the VJFS
+root, which the mount table reports as `ext2`. It checks the ownership and
+device of its installed tools, sets real and effective UID and GID to 1000,
+and runs the pinned `vinix-build` plan under that account. The plan
+executes the four portable tests of the ARM64 `lscpu` parser, builds
+`lscpu`, and runs it to check the guest architecture and two online CPUs.
+The AArch64 utility reads Vinix `/proc/cpuinfo`. On x86-64, it reads CPUID
+data and the online CPU count exposed through the V runtime. V's
+`no_backtrace` define supplies compatibility with the musl SDK.
+
+The second boot starts another QEMU process with the same disk and verifies
+the persisted receipt, executable and logs against the checksums from the
+build boot. It runs the same executable as UID/GID 1000 and compares its
+output with the saved output. The controller extracts the evidence directly
+from a scratch copy of the VJFS partition. It presents the copied primary
+superblock with the ext2 signature and uses read-only `debugfs` to validate
+the build plan, receipt, output hashes and target ELF header. The state
+directory holds the input manifest, QEMU arguments, serial transcripts and
+extracted artifacts.
+
+## Optional package build
+
+Add `--package /path/to/native/vinix-package CLI_SHA256` before the ISO path
+and after any `--arch` flag. The controller verifies the package CLI pin
+and target ELF architecture, then stages it with the SDK. The build plan
+pins the installed CLI and BusyBox alongside V and GCC and includes the
+package recipe as a separate input.
+
+After compiling `lscpu`, UID/GID 1000 copies the exact executable into a
+private payload directory and runs `vinix-package pack`. The command writes
+a native package manifest and its content-addressed payload object. BusyBox
+archives the manifest and objects directory from the local repository.
+The build receipt records the payload copy, manifest and archive hashes.
+
+On both disk-only boots, the developer verifies the archive inventory and
+checks that the archived payload, repository object and staged payload all
+match the built ELF. The second boot also checks the hashes first recorded
+on the installed disk. The host extracts these files from the VJFS copy,
+validates the manifest with the package model and checks the two archive
+members independently with `bsdtar`. The extracted files are under
+`evidence/package`.
+
+## AArch64 run on 2 December 2026
+
+QEMU 11.1.3 with HVF installed the fixture on a disposable GPT disk and
+booted it twice with the ISO detached. The installed V compiler built
+Vinix source `8cb435ab34923c3deea6c9a35110f7b9ec63ab0e` with Alpine GCC
+14.2.0. All four parser cases passed. Both disk-only boots confirmed
+UID/GID 1000 and reported two AArch64 CPUs from the built executable.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Base partition installer ISO | `d9c56abd4c0b6a36ba944233223503545378a974cd88bc924275cb245e05964b` |
+| SDK archive | `b2e0db0d085aaab07797657f8516e20e9fe22b87e285c75a592fd9111a39b1df` |
+| Native V | `6b244cd591039c4ef6d0592e1a17f539225f0297fede4fdaa436ca6f2c9e24cc` |
+| Built `lscpu` | `14d26675bbbf1b17510833397aaa006dc6a8755069fea021608c24ba33765a97` |
+| Result archive | `543f359eca5f9dcd6680e9f734c99b93814f0ff1e541f415bb466dc827608d26` |
+| Compressed installed disk | `e2448e5422f0cfcdd0105fbe2770e174ff9a9ba1658230629e1923fa0ca31a56` |
+| Original 6 GiB disk | `fa9898eb642e54695457fb9aac9b04dcc7260936aea0a722c759ebacae352af8` |
+
+The result archive and `target.img.zst` are retained with `SHA256SUMS`
+under `/Users/alex/.local/state/vinix/section17-installed-development-20261202`.
+Decoding the archive with `zstd --long=28 -dc` reproduced the original
+disk checksum. The input manifest names the original ISO and SDK archive
+in their source qualification directories. The portable mount check also
+passed on AArch64 with the same built ELF. Its receipt and logs are in
+`arm-portable-regression.tar.gz` with SHA-256
+`aaa02d0a17607f9026a5fcadbf3bfd008dcd6cb2f7376b32d3fe096743e2a0da`.
+
+## x86-64 run on 2 December 2026
+
+The x86-64 fixture uses QEMU 11.1.3 with TCG. It uses the same `lscpu`
+source revision and the Alpine GCC 14.2.0 SDK and native V from the
+retained x86-64 kernel build archive. The guest reports its checked
+`/proc/mounts` record on COM1 during both disk-only boots. An initial
+control completed the build and cold verification and showed that the
+kernel's installed-root message was absent from this serial stream.
+The controller with the portable mount check passed the complete replay.
+Both boots reported UID/GID 1000, x86-64 and two CPUs. All four parser
+cases passed, and the host verified the build receipt and x86-64 ELF.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Base partition installer ISO | `45e172e160c1f77c2b4a36f33f795fb8c7e6a5d63e6472667ef4a3af8169cc12` |
+| Retained kernel inputs | `8730e841f679c20d1f69f2d1fbd53df169274ff8055ae3444f7adc6a0a7d2f47` |
+| SDK archive extracted from kernel inputs | `53ef186ec1318e6ce1ce196b124569d1cbbd45b3e7c6b8dfa53403ca8de05563` |
+| Native V | `5cd454970b077d95d7eca37d03c92e3ae87527b1d0e1041e08fec30a791ce0fb` |
+| Built `lscpu` | `e01e0d1ed96fef28affd8e4689da8f05b2fe1c99c71dc3808ea6e82ada7eb4c1` |
+| Result archive | `e8dc39af7035782ac63060fa4a840c0c781964a921aa1b4d952a977162b50cf6` |
+| Compressed installed disk | `32bc92540e2977b7d0ddb65c59d09208c73efaa487be8989600492434ce1a71d` |
+| Original 6 GiB disk | `1a260eaf40661c961f3806c56a3c29ba9defd06addfbc4291f1373b20e93246c` |
+
+The serial transcripts, extracted build data and 64.7 MiB compressed
+disk are retained together with `SHA256SUMS` under
+`/Users/alex/.local/state/vinix/section17-installed-development-x86-20261202`.
+
+## AArch64 package run on 2 December 2026
+
+The package mode passed on QEMU 11.1.3 with HVF. It used the static
+AArch64 `vinix-package` retained by the
+[installed offline media qualification](../packages/installed-media-check.md).
+The seven-step receipt names UID 1000 and pins the package recipe and CLI.
+Both disk-only boots verified the same archive, and the archived object,
+repository object and built executable all matched by SHA-256.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Native package CLI | `e9563014b9ec966a8c61007b29930f054ff5d1d2e36655d9eae78ebe4c70e53b` |
+| Built `lscpu` and payload object | `14d26675bbbf1b17510833397aaa006dc6a8755069fea021608c24ba33765a97` |
+| Package manifest | `6be97cd1ef4dd2e2e5ac7fd80b6492f7ff70278e8bfaacaf71f1888c09845e80` |
+| `lscpu-package.tar` | `45ed4a986d8549c0dd0cb455a6ddc4a13414aeb5aef9b58ba6aaed33b8470336` |
+| Result archive | `d807cd70c9c4cba8a480253ed42c33f81ab8aab56feea727220089eb1fd9512e` |
+| Compressed installed disk | `d711cbd27b5fbc6886ae6b09aa0442ba6eed9a172410aaa3b521eab2a7344bda` |
+| Original 6 GiB disk | `242931f878a1cefd055e1a75107b1fa0a093fcfb86eb07a3c0496a52cfab6ce7` |
+
+The result archive, 82.5 MiB compressed disk and passing default-mode
+regression are retained with `SHA256SUMS` under
+`/Users/alex/.local/state/vinix/section17-installed-package-20261202`.
+The package run exercises a local unsigned package build.
+
+## x86-64 package run on 2 December 2026
+
+The same seven-step package mode passed on QEMU 11.1.3 with TCG, using
+the static x86-64 `vinix-package` from the installed offline media run.
+The first disk-only boot compiled and packaged `lscpu` as UID/GID 1000.
+All four parser tests passed. The second disk-only boot verified the
+same archive, and the host matched both archived members and the
+repository object to the manifest and build receipt.
+
+| Artifact | SHA-256 |
+| --- | --- |
+| Native package CLI | `60adae0e9f0184ddfe479c2361ff6e45f0efbd19c9b6f4fb50be48fe968bcf79` |
+| Built `lscpu` and payload object | `e01e0d1ed96fef28affd8e4689da8f05b2fe1c99c71dc3808ea6e82ada7eb4c1` |
+| Package manifest | `43ec1e25c4311dee1eb70cede640039992381760a99745246e154d365e07ff90` |
+| `lscpu-package.tar` | `b87fd36d963718d23ab0a33597a4147d991a2951756d5cf51db1a5df7690d5a5` |
+| Result archive | `413ad53bfebaac3452ca95ce08c3ff15db8be32900c0091ff0ddcd46f37820c0` |
+| Compressed installed disk | `8efe61c03bb345e3e438b942829c44c9189a9bc6ddcbc6d90dad5c2b6bcd6daa` |
+| Original 6 GiB disk | `fba9b3fbd63fc679f18a118861c4acd264d859686963a1012b28a050be59071e` |
+
+The result archive and 65.9 MiB compressed disk are retained with
+`SHA256SUMS` under
+`/Users/alex/.local/state/vinix/section17-installed-package-x86-20261202`.
+
+This qualification covers the installed development fixture and one shipped
+userland utility. The installed desktop login and the combined kernel,
+desktop, userland and package rebuild remain separate qualification work.

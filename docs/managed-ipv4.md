@@ -1,0 +1,124 @@
+# Managed IPv4 boot profiles and live gateway
+
+Vinix uses DHCP for the active external interface by default. A boot entry can
+instead set one static address, its connected subnet, and one on-link default
+gateway for `eth0`. The profile applies to the physical adapter that owns the
+network stack, including when its link reconnects. IPv6 configuration is
+independent.
+
+## Review and use a profile
+
+From the source checkout, run the preflight with the address, prefix, and
+gateway supplied by your network administrator.
+
+```sh
+v -path '@vlib|@vmodules|kernel' run tools/ipv4-profile 192.0.2.42/24,192.0.2.1
+```
+
+The preflight uses the kernel parser. It prints the exact `boot-option`, the
+address and prefix, the connected subnet, and the default gateway. A static
+profile requires canonical dotted quads and a prefix from `/1` to `/30`. The
+address and gateway must be different usable addresses in the same subnet,
+which must exclude `127.0.0.0/8`.
+Verify the address is reserved for this machine and the gateway is reachable
+on the intended network before activating the profile.
+
+If this installation needs name resolution, use the
+[managed static DNS procedure](managed-dns.md) while DHCP is running. A static
+IPv4 boot leaves existing resolver files in place. The DHCP resolver publisher
+and its `vinix.nameservers` fallbacks run only in DHCP mode.
+
+Add the reviewed `vinix.ipv4=192.0.2.42/24,192.0.2.1` option to the `cmdline`
+of the intended Vinix boot entry. The change requires write access to the boot
+configuration and takes effect at the next boot. Keep a working boot entry
+without the option for recovery. To return to DHCP, boot an entry without
+`vinix.ipv4` or set `vinix.ipv4=dhcp`. If you applied a managed static DNS
+profile, restore managed DHCP DNS separately after a fresh lease arrives.
+
+At boot the kernel records the static address in `/proc/bootlog`. A malformed or
+repeated option logs a refusal and leaves `eth0` without an IPv4 address or
+route for that boot. The `ip -4 addr show dev eth0` and `ip -4 route show`
+commands read the live address and routes through rtnetlink. The default route
+is marked `proto static` for a static profile.
+
+## Change the live static gateway
+
+Use the console for this operation if the current remote session routes
+through the gateway being replaced. The replacement must be a usable on-link
+address in the attached `eth0` static profile. Keep the current gateway from
+the review so you can promptly restore routing if the replacement fails.
+
+```sh
+vinix-admin network ipv4-gateway
+vinix-admin network ipv4-gateway-review 192.0.2.2
+vinix-admin network ipv4-gateway-apply FINGERPRINT 192.0.2.2
+```
+
+Status and review are available to local accounts in the initial network
+namespace. Apply runs through the authentication service with an administrator
+password or as root. The service audits the caller and outcome. The kernel
+requires the initial user and network namespaces and `CAP_NET_ADMIN`.
+
+The review fingerprint binds the new gateway to the boot, adapter attachment,
+MAC, address, subnet, current gateway and revision. Apply compares the live
+state again while holding the network stack lock, so an outdated review fails
+even if a later change restores the previous gateway. Take a fresh review of
+the previous gateway to restore it. The ioctl directly changes the gateway
+used for outbound IPv4 traffic. The static address, prefix, and boot profile are
+managed separately. The saved boot profile is used again after a reboot or
+when the driver attaches another adapter. DHCP connections use the gateway
+from their lease.
+
+## Qualification
+
+```sh
+v test kernel/ipv4profile
+v -path '@vlib|@vmodules|tests/hardware-platform' run tests/ipv4-profile/run.v \
+    --arch aarch64 --kernel /path/to/vinix --state-dir /path/to/empty-state
+v -path '@vlib|@vmodules|.|tests/hardware-platform' run tests/accounts/run.v \
+    --arch aarch64 --kernel /path/to/vinix --scenario managed-gateway \
+    --state-dir /path/to/new-state
+```
+
+Use `--arch x86_64` with its matching kernel. The fixture checks the address,
+connected route, gateway, and route origin through rtnetlink. It exchanges
+real UDP packets with QEMU's built-in TFTP server at an off-link address for
+the static profile. Separate boots exercise implicit DHCP and duplicate-option
+refusal. All boots check IPv6 link-local reporting and preservation of the
+independently configured static DNS file. The DHCP boot also checks DNS
+publication from the lease.
+
+The `cae47fc53` feature patch on kernel base `ea00b700d` passed all three
+scenarios on AArch64 HVF and x86-64 TCG, the native parser and preflight
+checks, and the host network-options suite under ASan and UBSan. Physical
+network qualification remains open.
+
+The checked archive, including both kernels, generated code, and guest
+workspaces, is `~/.local/state/vinix/section18-managed-ipv4/managed-ipv4.tar.zst`.
+Successful boots used the runner's `--failures-only` media retention setting.
+The archive SHA-256 is
+`bea6242e1f35a9d661fbde25c3ad5e7bac297e419ff36c3fb2b0cac0e13be9fd`.
+Its sibling `managed-ipv4.inventory.json` has SHA-256
+`c42d7cd6a670f1d4fc5c43d2722cc1a5a4bc1b72e9527c59c06115bbdbb94c0e`.
+
+### Live gateway qualification
+
+Revision `456ac5bed` passed `managed-gateway` on AArch64 HVF and x86-64 TCG
+using production kernels built from the frozen `71ecfec47` source and the
+feature patch. The guests applied and restored a gateway through the account
+daemon. An off-link TFTP transfer failed through the unresponsive replacement
+gateway and recovered after restore. The checks covered stale snapshots, replay,
+invalid addresses, ordinary account and isolated network namespace denial,
+audit attribution, static DNS, and loopback and link-local IPv6 addresses.
+
+Both architectures passed the `admin` regression and the static, DHCP, and
+duplicate-option boot cases. The boot tests checked that live gateway control
+requires a static profile. Six native test files passed for the parser, command
+dispatch, reviews and authentication. The native macOS system tool also built
+and reported that live gateway control requires Vinix.
+
+The source patch, kernels, build logs and guest workspaces are at
+`~/.local/state/vinix/section18-live-ipv4-gateway/live-ipv4-gateway.tar.zst`.
+Its SHA-256 is `a528fd47351758e9759db71801985fe6c01b24b8cf96f96aba946ce35ede5309`.
+The decoded archive matched every path, type, mode, file and link target in
+the retained workspace.

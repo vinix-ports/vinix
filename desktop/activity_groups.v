@@ -1,0 +1,387 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+module main
+
+import desktop.activitygroupio
+import ui2
+
+const activity_group_top = 38
+const activity_group_height = 73
+const activity_group_read_limit = 4096
+const activity_group_mount_limit = 32768
+const activity_group_count_file = 'cgroup.vinix.processes'
+
+struct ActivityGroupIdentity {
+	device u64
+	inode  u64
+}
+
+struct ActivityGroupCounts {
+	direct  u64
+	subtree u64
+}
+
+struct ActivityGroupAccounting {
+	counts       ActivityGroupCounts
+	cpu_ns       ?u64
+	memory_bytes ?u64
+}
+
+struct ActivityGroupRow {
+mut:
+	path        string
+	count       int
+	member      int
+	live        ?ActivityGroupAccounting
+	cpu_ns      ?u64 = u64(0)
+	gpu_ns      ?u64 = u64(0)
+	rss_bytes   ?u64 = u64(0)
+	count_text  string
+	cpu_text    string
+	gpu_text    string
+	memory_text string
+}
+
+struct ActivityGroups {
+mut:
+	rows    []ActivityGroupRow
+	skipped int
+	buffer  []u8
+}
+
+fn activity_group_read(path string, data &u8, capacity int) int {
+	fd := desktop_open_ro_nonblock(path)
+	if fd < 0 { return 0 }
+	defer { desktop_close(fd) }
+	read := desktop_read(fd, data, u64(capacity))
+	return if read > 0 && read < capacity { int(read) } else { 0 }
+}
+
+fn activity_group_accounting_id(status string, buffer &u8, capacity int) u64 {
+	length := activity_group_read(status, buffer, capacity)
+	data := unsafe { tos(buffer, length) }
+	return activity_resource_field(data, 'VinixAccountingId') or { u64(0) }
+}
+
+fn activity_group_membership(proc_root string, row &ActivityRow, data &u8, capacity int) string {
+	if row.accounting_id == 0 || row.pid <= 0 { return '' }
+	status := '${proc_root}/${row.pid_text}/status'
+	defer { unsafe { status.free() } }
+	if activity_group_accounting_id(status, data, capacity) != row.accounting_id { return '' }
+	membership := '${proc_root}/${row.pid_text}/cgroup'
+	defer { unsafe { membership.free() } }
+	length := activity_group_read(membership, data, capacity)
+	path := activity_cgroup_path(unsafe { tos(data, length) })
+	// A live PID match on both sides associates the group with the sampled
+	// counters even if the original process exited while these files were read.
+	if path != '' && activity_group_accounting_id(status, data, capacity) != row.accounting_id {
+		unsafe { path.free() }
+		return ''
+	}
+	return path
+}
+
+fn activity_group_slice(data string, start int, end int) string {
+	return unsafe { tos(data.str + start, end - start) }
+}
+
+fn activity_group_absolute(path string) bool {
+	if path == '/' { return true }
+	if path.len < 2 || path[0] != `/` || path[path.len - 1] == `/` { return false }
+	mut start := 1
+	for i := 1; i <= path.len; i++ {
+		if i < path.len && path[i] != `/` {
+			if path[i] < 0x20 || path[i] == 0x7f { return false }
+			continue
+		}
+		component := activity_group_slice(path, start, i)
+		if component == '' || component == '.' || component == '..' { return false }
+		start = i + 1
+	}
+	return true
+}
+
+// A mountpoint is only a candidate. Mountinfo can show a different cgroup
+// namespace root at the same apparent path.
+fn activity_group_mountpoint(line string) string {
+	marker := line.index(' - cgroup2 ') or { return '' }
+	mut start := 0
+	for _ in 0 .. 4 {
+		for start < marker && line[start] != ` ` { start++ }
+		start++
+	}
+	mut end := start
+	for end < marker && line[end] != ` ` { end++ }
+	if end == start || end >= marker { return '' }
+	mount := disk_utility_mount_field(activity_group_slice(line, start, end)) or { return '' }
+	if activity_group_absolute(mount) { return mount }
+	unsafe { mount.free() }
+	return ''
+}
+
+fn activity_group_mounts(data string) [16]string {
+	mut mounts := [16]string{}
+	mut start := 0
+	mut index := 0
+	for i in 0 .. data.len {
+		if data[i] != `\n` { continue }
+		mount := activity_group_mountpoint(activity_group_slice(data, start, i))
+		if mount != '' {
+			mounts[index] = mount
+			index++
+			if index == mounts.len { break }
+		}
+		start = i + 1
+	}
+	return mounts
+}
+
+fn activity_group_identity(data string, path string, accounting_id u64) ?ActivityGroupIdentity {
+	line_end := data.index('\n')?
+	id, device_start := activity_resource_number(data, 0)?
+	device, inode_start := activity_resource_number(data, device_start)?
+	inode, end := activity_resource_number(data, inode_start)?
+	if id == 0 || id != accounting_id || device == 0 || inode == 0 || end != line_end
+		|| data.len - line_end != path.len + 5
+		|| activity_group_slice(data, line_end + 1, line_end + 4) != '0::'
+		|| data[data.len - 1] != `\n`
+		|| activity_group_slice(data, line_end + 4, data.len - 1) != path { return none }
+	return ActivityGroupIdentity{device, inode}
+}
+
+fn activity_group_counts(data string) ?ActivityGroupCounts {
+	if !data.starts_with('direct ') { return none }
+	direct, next := activity_resource_number(data, 7)?
+	if next + 10 >= data.len || activity_group_slice(data, next, next + 9) != '\nsubtree ' { return none }
+	subtree, end := activity_resource_number(data, next + 9)?
+	if subtree < direct || end != data.len - 1 || data[end] != `\n` { return none }
+	return ActivityGroupCounts{direct, subtree}
+}
+
+fn activity_group_read_counts(fd int, identity ActivityGroupIdentity, buffer &u8) ?ActivityGroupCounts {
+	mut stat := C.stat{}
+	if C.fstat(fd, unsafe { &stat }) != 0 || u64(stat.st_dev) != identity.device || u64(stat.st_ino) != identity.inode
+		|| stat.st_mode & 0o170000 != 0o100000 { return none }
+	length := desktop_read(fd, buffer, 64)
+	if length <= 0 || length >= 64 { return none }
+	return activity_group_counts(unsafe { tos(buffer, int(length)) })
+}
+
+fn activity_group_read_accounting(path string, identity ActivityGroupIdentity, root_path bool,
+	buffer &u8) ?ActivityGroupAccounting {
+	directory := activitygroupio.open_directory(path)
+	if directory < 0 { return none }
+	defer { desktop_close(directory) }
+	mut fd := activitygroupio.open_control(directory, &char(activity_group_count_file.str))
+	siblings_verified := fd >= 0
+	if !siblings_verified {
+		// A mounted count file can still prove its own identity. It cannot
+		// establish that other files in the directory belong to its group.
+		fd = C.openat(directory, &char(activity_group_count_file.str), C.O_RDONLY | C.O_NONBLOCK | C.O_NOFOLLOW | C.O_CLOEXEC, 0)
+	}
+	if fd < 0 { return none }
+	defer { desktop_close(fd) }
+	counts := activity_group_read_counts(fd, identity, buffer)?
+	return ActivityGroupAccounting{
+		counts: counts
+		cpu_ns: if siblings_verified { activitygroupio.cpu_usage_ns(directory, identity.device, root_path, buffer) } else { none }
+		memory_bytes: if siblings_verified { activitygroupio.charged_memory_bytes(directory, identity.device, buffer) } else { none }
+	}
+}
+
+fn activity_group_live_accounting(proc_root string, process &ActivityRow, group string,
+	mounts [16]string, buffer &u8, capacity int) ?ActivityGroupAccounting {
+	if mounts[0] == '' || !activity_group_absolute(group) { return none }
+	source := '${proc_root}/${process.pid_text}/cgroup_identity'
+	defer { unsafe { source.free() } }
+	length := activity_group_read(source, buffer, capacity)
+	identity := activity_group_identity(unsafe { tos(buffer, length) }, group, process.accounting_id)?
+	for mount in mounts {
+		if mount == '' { break }
+		path := if group == '/' { mount.clone() } else if mount == '/' { group.clone() } else { mount + group }
+		result := activity_group_read_accounting(path, identity, group == '/', buffer)
+		unsafe { path.free() }
+		if live := result { return live }
+	}
+	return none
+}
+
+fn activity_group_sum(previous ?u64, value u64) ?u64 {
+	total := previous?
+	if total > max_u64 - value { return none }
+	return total + value
+}
+
+// Takes ownership of the validated path. A complete path distinguishes groups
+// that have the same name under different parents.
+fn (mut groups ActivityGroups) add(path string, process &ActivityRow, member int) {
+	mut index := 0
+	for index < groups.rows.len && groups.rows[index].path != path { index++ }
+	if index == groups.rows.len {
+		groups.rows << ActivityGroupRow{ path: path, member: member }
+	} else {
+		unsafe { path.free() }
+	}
+	mut row := &groups.rows[index]
+	row.count++
+	row.cpu_ns = activity_group_sum(row.cpu_ns, process.cpu_time_ns)
+	row.rss_bytes = activity_group_sum(row.rss_bytes, process.memory_bytes)
+	row.gpu_ns = if process.gpu_time_ns == activity_gpu_unavailable {
+		none
+	} else {
+		activity_group_sum(row.gpu_ns, process.gpu_time_ns)
+	}
+}
+
+fn activity_group_time(value ?u64) string {
+	time := activity_cpu_time_text(value or { return '—' })
+	defer { unsafe { time.free() } }
+	return '${time} s'
+}
+
+fn (mut groups ActivityGroups) sample(monitor &ActivityMonitor, proc_root string) {
+	groups.clear()
+	if monitor.error != '' { return }
+	if groups.buffer.len == 0 && monitor.rows.len > 0 {
+		groups.buffer = []u8{len: activity_group_mount_limit}
+	}
+	// The total includes processes beyond the snapshot capacity. Count those
+	// alongside records for which membership cannot be verified.
+	groups.skipped = if int(monitor.process_total) > monitor.rows.len {
+		int(monitor.process_total) - monitor.rows.len
+	} else {
+		0
+	}
+	for index in 0 .. monitor.rows.len {
+		process := &monitor.rows[index]
+		path := activity_group_membership(proc_root, process, groups.buffer.data, activity_group_read_limit)
+		if path == '' {
+			groups.skipped++
+			continue
+		}
+		groups.add(path, process, index)
+	}
+	groups.rows.sort(a.path < b.path)
+	mut mounts := [16]string{}
+	if groups.rows.len > 0 {
+		info := proc_root + '/self/mountinfo'
+		length := activity_group_read(info, groups.buffer.data, groups.buffer.len)
+		unsafe { info.free() }
+		mounts = activity_group_mounts(unsafe { tos(groups.buffer.data, length) })
+	}
+	defer {
+		for mount in mounts {
+			unsafe { mount.free() }
+		}
+	}
+	for mut row in groups.rows {
+		row.live = activity_group_live_accounting(proc_root, &monitor.rows[row.member], row.path, mounts,
+			groups.buffer.data, activity_group_read_limit)
+		mut cpu_time := row.cpu_ns
+		mut memory_bytes := row.rss_bytes
+		if live := row.live {
+			direct := live.counts.direct.str()
+			subtree := live.counts.subtree.str()
+			row.count_text = '${direct} / ${subtree}'
+			if cpu_ns := live.cpu_ns { cpu_time = cpu_ns }
+			if charged := live.memory_bytes { memory_bytes = charged }
+			unsafe {
+				direct.free()
+				subtree.free()
+			}
+		} else {
+			row.count_text = row.count.str()
+		}
+		row.cpu_text = activity_group_time(cpu_time)
+		row.gpu_text = activity_group_time(row.gpu_ns)
+		row.memory_text = if bytes := memory_bytes { human_size(bytes) } else { '—' }
+	}
+}
+
+fn (mut groups ActivityGroups) clear() {
+	for row in groups.rows {
+		unsafe {
+			row.path.free()
+			row.count_text.free()
+			row.cpu_text.free()
+			row.gpu_text.free()
+			row.memory_text.free()
+		}
+	}
+	groups.skipped = 0
+	groups.rows.clear()
+	unsafe { groups.rows.flags |= .noslices }
+}
+
+fn (mut groups ActivityGroups) free() {
+	groups.clear()
+	unsafe {
+		groups.rows.free()
+		groups.buffer.free()
+	}
+}
+
+fn (groups &ActivityGroups) content_height() int {
+	return activity_group_top + activity_group_height * if groups.rows.len > 0 {
+		groups.rows.len
+	} else {
+		1
+	}
+}
+
+fn (groups &ActivityGroups) build(width int, height int, scroll int, viewport int) ui2.Element {
+	pad := 12
+	inner := if width > 2 * pad { width - 2 * pad } else { 1 }
+	first := if scroll > activity_group_top {
+		(scroll - activity_group_top) / activity_group_height
+	} else {
+		0
+	}
+	last := (scroll + viewport - activity_group_top) / activity_group_height + 1
+	end := if last < groups.rows.len { last } else { groups.rows.len }
+	mut children := frame_elements(2 + if end > first { (end - first) * 10 } else { 0 })
+	if scroll < activity_group_top {
+		if groups.skipped > 0 {
+			count := groups.skipped.str()
+			children << activity_resource_label(tr_fill('activity.groups.skipped', count), pad, 8, inner)
+			unsafe { count.free() }
+		} else {
+			children << ui2.label('', tr('activity.groups.scope'), ui2.rect(f64(pad), 8, f64(inner), 22),
+				ui2.TextStyle{ color: body_muted, size: 12 })
+		}
+	}
+	if groups.rows.len == 0 {
+		children << ui2.label('', tr('activity.resources.unavailable'), ui2.rect(f64(pad), f64(activity_group_top),
+			f64(inner), 22), ui2.TextStyle{ color: body_muted, size: 12 })
+	}
+	for index := first; index < end; index++ {
+		row := &groups.rows[index]
+		y := activity_group_top + index * activity_group_height
+		children << ui2.Element{
+			...ui2.label('', row.path, ui2.rect(f64(pad), f64(y), f64(inner), 20), ui2.TextStyle{
+				color: body_heading
+				size:  12
+				bold:  true
+			})
+			tooltip: row.path
+		}
+		values := [row.count_text, row.cpu_text, row.gpu_text, row.memory_text]!
+		mut cpu_title := 'activity.groups.sampled_cpu'
+		mut memory_title := 'activity.groups.rss'
+		if live := row.live {
+			if live.cpu_ns != none { cpu_title = 'activity.groups.live_cpu' }
+			if live.memory_bytes != none { memory_title = 'activity.groups.live_memory' }
+		}
+		labels := [if row.live != none { 'activity.groups.live_count' } else { 'activity.groups.sampled_count' },
+			cpu_title, 'activity.column.gpu_time', memory_title]!
+		for metric, title in labels {
+			x := pad + metric * inner / labels.len
+			span := inner / labels.len
+			children << ui2.label('', tr(title), ui2.rect(f64(x), f64(y + 20), f64(span), 18),
+				ui2.TextStyle{ color: body_muted, size: 11 })
+			children << ui2.label('', values[metric], ui2.rect(f64(x), f64(y + 38), f64(span), 20),
+				ui2.TextStyle{ color: body_text, size: 12 })
+		}
+		children << ui2.view('', ui2.rect(f64(pad), f64(y + 66), f64(inner), 1), ui2.BoxStyle{ bg: body_rule }, [])
+	}
+	return ui2.view('activity.groups', ui2.rect(0, 0, f64(width), f64(height)), ui2.BoxStyle{ bg: app_surface }, children)
+}

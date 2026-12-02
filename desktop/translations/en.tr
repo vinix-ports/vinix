@@ -2054,6 +2054,9 @@ Battery charge: {0}
 activity.energy.current
 Current: {0} A
 -----
+activity.energy.package_power
+CPU package power (RAPL): {0}
+-----
 activity.energy.power
 Battery power: {0} W
 -----
@@ -2321,6 +2324,33 @@ Resources
 activity.view.startup
 Startup
 -----
+activity.view.groups
+Groups
+-----
+activity.groups.scope
+GPU time uses sampled members
+-----
+activity.groups.skipped
+Skipped processes: {0}
+-----
+activity.groups.live_count
+Direct / subtree
+-----
+activity.groups.sampled_count
+Sampled processes
+-----
+activity.groups.rss
+Sampled RSS
+-----
+activity.groups.live_memory
+Charged memory
+-----
+activity.groups.live_cpu
+Group CPU time
+-----
+activity.groups.sampled_cpu
+Sampled CPU time
+-----
 activity.startup.launch_ms
 {0} ms
 -----
@@ -2375,6 +2405,33 @@ Process I/O counters are unavailable.
 activity.inspector.io.unknown
 Unknown
 -----
+activity.inspector.diagnostics
+History
+-----
+activity.inspector.resource_group
+Resource group: {0}
+-----
+activity.inspector.exited
+Process exited. Showing the readings retained by Activity Monitor.
+-----
+activity.inspector.history
+Latest activity samples
+-----
+activity.inspector.history_time
+{0} since monitoring began
+-----
+activity.inspector.history_usage
+CPU time {0} · GPU time {1} · Memory {2}
+-----
+activity.inspector.final_usage
+At exit · CPU time {0} · GPU time {1} · Peak memory {2}
+-----
+activity.inspector.history_counters
+Received {0} B · Sent {1} B · Event wakeups {2}
+-----
+activity.inspector.idle_dispatches
+Dispatches from idle {0}
+-----
 activity.search.done
 Close search
 -----
@@ -2401,6 +2458,15 @@ Clear history (Ctrl-L)
 -----
 activity.history.cleared
 Resource history cleared
+-----
+activity.history.keep
+Keep resource history
+-----
+activity.history.stop
+Stop keeping history
+-----
+activity.history.unavailable
+Private resource history is unavailable
 -----
 activity.filter.inactive
 Inactive Processes
@@ -5112,3 +5178,132 @@ The pointer speed could not be changed.
 -----
 settings.pointer.restart
 Restart the desktop to change the pointer speed.
+-----
+tray.share.title
+Screen sharing
+-----
+tray.share.active_short
+Sharing screen
+-----
+tray.share.description
+Let one viewer see your desktop.
+-----
+tray.share.invite
+Invite an SSH viewer
+-----
+tray.share.waiting
+Waiting for a viewer over SSH.
+-----
+tray.share.cancel
+Cancel invitation
+-----
+tray.share.viewer
+A viewer connected as this account.
+-----
+tray.share.confirm
+Share your screen with this viewer?
+-----
+tray.share.approve
+Share screen
+-----
+tray.share.deny
+Deny
+-----
+tray.share.active
+Your screen is shared in view-only mode.
+-----
+tray.share.stop
+Stop sharing
+-----
+tray.share.failed
+Could not open a screen sharing socket.
+-----
+tray.share.control
+Share with control
+-----
+tray.share.control_active
+Viewer controls the keyboard and pointer.
+-----
+tray.share.control_short
+Remote control
+-----
+tray.share.text.send
+Send clipboard text
+-----
+tray.share.text.receive
+Receive viewer text
+-----
+tray.share.text.discard
+Discard viewer text
+-----
+tray.share.text.copy
+Copy viewer text
+-----
+tray.share.text.waiting
+Waiting for viewer text.
+-----
+tray.share.text.failed
+Clipboard transfer failed.
+-----
+tray.share.file.offer
+Offer a file
+-----
+tray.share.file.cancel
+Cancel file offer
+-----
+tray.share.file.waiting
+Waiting for download.
+-----
+tray.share.file.sending
+Sending file…
+-----
+tray.share.file.complete
+File sent.
+-----
+tray.share.file.failed
+File transfer failed.
+-----
+tray.share.file.invalid
+Choose a regular file up to 8 MiB.
+-----
+tray.share.upload.receive
+Receive a file
+-----
+tray.share.upload.cancel
+Cancel incoming file
+-----
+tray.share.upload.waiting
+Waiting for the viewer’s file.
+-----
+tray.share.upload.ready
+File ready to save.
+-----
+tray.share.upload.save
+Save received file
+-----
+tray.share.upload.invalid
+Choose a new name in a folder you own.
+-----
+tray.share.upload.failed
+File upload failed or expired.
+-----
+tray.share.upload.saved
+Received file saved.
+-----
+tray.share.audio.allow
+Allow one audio clip
+-----
+tray.share.audio.cancel
+Cancel viewer audio
+-----
+tray.share.audio.waiting
+Waiting for the viewer’s audio clip.
+-----
+tray.share.audio.playing
+Playing viewer audio.
+-----
+tray.share.audio.complete
+Audio clip played.
+-----
+tray.share.audio.failed
+Audio failed or expired.

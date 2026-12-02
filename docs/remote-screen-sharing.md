@@ -1,0 +1,309 @@
+# Screen sharing
+
+An ordinary graphical login can share its desktop with one viewer at a time.
+The compositor uses a private Unix socket. OpenSSH authenticates the remote
+login and encrypts the connection to the machine.
+
+1. On Vinix, open the taskbar's **Capture** menu, then choose **Screen sharing**
+   and **Invite an SSH viewer**. Capture may be in the hidden icons menu.
+2. On the viewer's machine, open an SSH tunnel using the same Vinix account.
+   In this example, `1000` is the UID of the graphical account. Run `id -u` on
+   Vinix to find that account's UID. Enable local forwarding for the selected
+   account with both `AllowTcpForwarding local` and
+   `AllowStreamLocalForwarding local` in its `Match User` block. This also
+   authorizes client-initiated TCP forwarding for that account on the
+   packaged OpenSSH build.
+   [OpenSSH server configuration](https://man.openbsd.org/sshd_config#AllowStreamLocalForwarding)
+
+   ```sh
+   ssh -N -L 127.0.0.1:5901:/run/user/1000/vinix-session.1000/screen-share user@vinix
+   ```
+
+3. Connect an RFB 3.8 viewer to `127.0.0.1` on port `5901`. On Vinix, select
+   **Share screen** for view-only access or **Share with control** to give this
+   viewer keyboard and pointer access to your open application windows. The
+   invitation lasts two minutes. Once a viewer connects, the approval prompt
+   expires after 30 seconds.
+4. Move the local pointer or press a local key to take control back while
+   keeping the viewer connected in view-only mode. To end sharing, select the
+   red taskbar badge and choose **Stop sharing**. **Super+L** or **Switch user**
+   also ends the share before handing the seat to the password greeter.
+   Resuming the session requires its account password and a new invitation.
+
+The share closes when the display blanks, its dimensions change, an application
+takes over the physical display, or the desktop exits. It streams the composed
+desktop at up to 640 × 480 and five frames per second. The viewer can see the
+whole desktop. In control mode they can type, click, scroll, drag, and use
+window chrome. Sharing controls, the greeter, the Start menu, and system file
+choosers require local input.
+
+## Clipboard text
+
+Use the red taskbar badge to open the sharing panel during a view-only share.
+The local session must allow app clipboard access.
+
+- Copy text on Vinix and select **Send clipboard text** to send it once.
+  This action is available for ordinary text in the current clipboard.
+- Select **Receive viewer text**, then have the viewer copy and send text
+  using its clipboard-sharing feature. Select **Copy viewer text** to put the
+  received text in the local clipboard, or **Discard viewer text** to clear the
+  pending transfer. Copied viewer text is sensitive and excluded from clipboard
+  history and later sends.
+
+Viewers that negotiate RFB Extended Clipboard can transfer up to 4 KiB of
+plain UTF-8 text, counted after line endings are normalized. An announced viewer
+clipboard can be requested when you select **Receive viewer text**. Viewers
+using the original RFB clipboard can transfer up to 4 KiB of printable Latin-1.
+Both formats accept tabs and line breaks within the limit. Each transfer
+expires after 30 seconds. Closing the panel, locking the session, taking back
+control, or losing the viewer connection cancels pending text.
+[Extended Clipboard specification](https://github.com/rfbproto/rfbproto/blob/master/rfbproto.rst#extended-clipboard-pseudo-encoding) · [Original RFB clipboard message format](https://www.rfc-editor.org/rfc/rfc6143.html#section-7.5.6)
+
+## Send a file
+
+During a view-only share, open the red taskbar badge and select **Offer a
+file**. Choose one regular file up to 8 MiB in the local picker and confirm
+the offer. Vinix opens that file and accepts one download by the same
+ordinary account through a private Unix socket. The peer chooses the
+destination filename. A fresh output directory keeps the download separate
+from the viewer's existing files.
+
+On the viewer's machine, create a private directory and forward the file
+socket in a second terminal. Use the same Vinix UID and account as for the
+viewer. Keep the existing viewer connected.
+
+```sh
+receive=$(mktemp -d)
+echo "$receive"
+ssh -N -L "$receive/file.sock:/run/user/1000/vinix-session.1000/screen-share-file" user@vinix
+```
+
+After the local user confirms the offer, use the printed directory in
+another terminal and choose a filename.
+
+```sh
+receive=/path/printed/by/mktemp
+curl -q --fail --http1.0 --max-time 60 --remove-on-error --noproxy '*' \
+    --unix-socket "$receive/file.sock" --output "$receive/saved-file" http://localhost/file
+```
+
+The offer lasts up to 60 seconds. **Cancel file offer**, disconnecting the
+viewer, locking, or stopping the share closes both the offer and any
+in-progress download. A failed or interrupted attempt requires a fresh local
+offer. [OpenSSH local forwarding](https://man.openbsd.org/ssh#L) · [curl download options](https://curl.se/docs/manpage.html#--unix-socket)
+
+## Receive a file
+
+During a view-only share, open the red badge and select **Receive a file**.
+The viewer can send one file up to 8 MiB over a second SSH forward to the
+upload socket. Keep the viewer connected and use the same account and UID
+as the desktop. In the example, the desktop UID is `1000`.
+
+```sh
+send=$(mktemp -d)
+echo "$send"
+ssh -N -L "$send/upload.sock:/run/user/1000/vinix-session.1000/screen-share-upload" user@vinix
+```
+
+In another terminal on the viewer's machine, use the printed directory and
+the path of the regular file to send.
+
+```sh
+send=/path/printed/by/mktemp
+curl -q --fail --http1.0 --max-time 60 --noproxy '*' \
+    --unix-socket "$send/upload.sock" --header 'Expect:' \
+    --data-binary '@/path/to/file' http://localhost/file
+```
+
+The upload socket accepts one request within 60 seconds. The file stays in
+memory until the local user selects **Save received file**, opens a folder
+that only they can write to and enters a new filename. Vinix publishes the
+file with owner-only permissions and refuses existing destinations. The
+remote side supplies the bytes. The local picker supplies the path and name.
+
+An unsaved file expires after 60 more seconds. Canceling the incoming file or
+save picker, locking, disconnecting the viewer, or stopping the share discards it.
+
+## Play one audio clip
+
+During a view-only share, open the red badge and select **Allow one audio
+clip**. Keep the panel and the viewer connection open. For 30 seconds, the
+desktop accepts one upload from the same SSH account. The clip plays through
+the active seat’s default sound output. It can contain up to two seconds
+(384,000 bytes) of signed 16-bit little-endian stereo PCM at 48,000 Hz.
+
+Prepare the raw clip on the viewer’s machine. For example, use FFmpeg to
+convert the first two seconds of an existing audio file.
+
+```sh
+ffmpeg -i clip.wav -t 2 -f s16le -ac 2 -ar 48000 clip.pcm
+```
+
+In a second terminal, forward the private audio socket. Use the same account
+and UID as the viewer. Copy the printed directory path for the upload command.
+
+```sh
+send=$(mktemp -d)
+echo "$send"
+ssh -N -L "$send/audio.sock:/run/user/1000/vinix-session.1000/screen-share-audio" user@vinix
+```
+
+Upload the clip after the person at the Vinix desktop allows it.
+
+```sh
+send=/path/printed/by/mktemp
+curl -q --fail --http1.0 --max-time 40 --noproxy '*' \
+    --unix-socket "$send/audio.sock" --header 'Expect:' \
+    --data-binary '@clip.pcm' http://localhost/audio
+```
+
+The desktop first receives the complete clip in memory. An isolated worker
+opens the active seat’s `/dev/dsp` with the same fixed format as the package
+audio output portal. A successful request returns HTTP 204 after playback
+drains. Each retry requires fresh local consent.
+
+**Cancel viewer audio**, closing the panel, locking or leaving the desktop,
+taking back control, display blanking and either connection dropping revoke
+the transfer. The worker halts queued PCM when it observes revocation.
+
+## Verification
+
+```sh
+v -gc none -manualfree -enable-globals -path '@vlib|@vmodules|.' test desktop/remoteshare
+desktop/tools/test-window-experience.sh screen_share_clipboard screen_share_input
+```
+
+The socket tests exercise the permission mode, one-shot listener, approval,
+denial and consent expiration, fragmented RFB handshake and commands,
+view-only input handling, the ordered control queue and local revocation,
+pixel format negotiation, display-size revocation, stalled connections, and
+bounded clipboard encoding, consent and revocation. The Extended Clipboard
+cases exercise fragmented UTF-8 messages, one-shot request and reply, viewers
+with and without explicit capabilities, invalid encodings, oversized
+decompressed payloads, and removal of expired or revoked transfers. The file
+test uses curl
+to read the selected file, checks that replacing its pathname leaves the
+offer pinned to the opened file, and checks request rejection, expiry and
+one-shot delivery. The compositor tests
+check application dispatch, release of mouse capture, local-only shell and
+sharing controls, explicit installation of sensitive clipboard text, and the
+local file picker confirmation and display-off revocation. They also verify
+each file-transfer label and its bundled font glyphs in all six languages.
+The receiving tests cover actual curl uploads, fragmented and invalid HTTP
+headers, expiry, discard, local-only save and refusal to overwrite a file.
+The audio tests also check clip length and framing, local-only consent,
+listener permissions, and cancellation while receiving.
+
+The native interoperability fixture runs a stock LibVNCClient 0.9.15 viewer
+against the production RFB server over a same-account Unix socket. Build the
+`vncclient` static library with zlib enabled. Supply the source and build
+directories as `LIBVNC_SOURCE` and `LIBVNC_BUILD`.
+[LibVNCClient 0.9.15 sources](https://github.com/LibVNC/libvncserver/tree/LibVNCServer-0.9.15)
+
+```sh
+v -cc clang -gc none -manualfree -enable-globals -path '@vlib|@vmodules|.' \
+    -cflags "-I$LIBVNC_SOURCE/include -I$LIBVNC_BUILD/include" \
+    -ldflags "$LIBVNC_BUILD/libvncclient.a -lz" \
+    -o /tmp/vinix-extended-client tests/remote-screen-sharing/extended-client.c.v
+/tmp/vinix-extended-client
+```
+
+Run the socket and credential integration check with a built Vinix kernel.
+The suite accepts `aarch64` and `x86_64` and uses the hardware-platform suite's
+cross-compiler configuration.
+
+```sh
+v -path '@vlib|@vmodules|tests/hardware-platform' run tests/remote-screen-sharing/run.v \
+  --arch aarch64 --kernel /path/to/kernel/bin/vinix --state-dir /path/to/results
+```
+
+The guest runs the production sharing server as UID 1000. It verifies that a
+UID 0 socket peer is refused even when it can reach the endpoint. It then
+approves a same-account peer, checks the RFB framebuffer bytes and control
+events, and verifies that revocation preserves view-only access until the
+share is closed. It checks one-shot clipboard transfers and revocation
+over the same connection.
+
+The audio fixture rejects a different UID and cancels a partial upload and
+an in-progress clip. It records a subsequent approved clip through VirtIO
+sound on AArch64 or Intel HDA on x86-64. Check the WAV to confirm that the
+approved tone played and that cancellation cut the other tone short.
+
+```sh
+v -path '@vlib|@vmodules|tests/hardware-platform' run tests/remote-screen-sharing/check-audio.v \
+  /path/to/results/screen-sharing/viewer.wav
+```
+
+The transport fixture uses the packaged OpenSSH server and a local approval
+signal on both architectures. The AArch64 graphical fixture uses QEMU keyboard
+and tablet input to approve the view-only share and lock the desktop with
+Super+L. It verifies that the viewer receives a composed frame and then EOF
+and that the greeter returns. This graphical run used the desktop build from
+`f2cfd1d2e`, before clipboard support. The viewer runs inside the guest and
+tunnels over loopback. [Packaged OpenSSH fixtures](../tests/remote-screen-sharing/ssh/README.md)
+
+The graphical fixture also runs LibVNCClient on the QEMU host through
+packaged OpenSSH in the guest. It checks the local consent gate, compares
+the captured desktop to the local display, and verifies the viewer closes
+after Super+L. This setup uses one physical machine.
+[Third-party viewer fixture](../tests/remote-screen-sharing/ssh/README.md#third-party-client-outside-the-guest)
+
+On 2026-12-01 the host tests passed with manual memory management, the
+AArch64 desktop built as a static executable, and the QEMU socket checks
+passed on both architectures. The implementation revision, kernel inputs,
+guest build receipts, serial logs and `SHA256SUMS` are in
+`~/.local/state/vinix/section18-screen-sharing.mh69sA`.
+
+The control fixture passed on AArch64 and x86-64. The updated workspaces
+and their verified `.inventory.json` receipts are under `~/.local/state/vinix`.
+
+| Architecture | Workspace | Inventory SHA-256 |
+| --- | --- | --- |
+| AArch64 | `section18-screen-control-arm64` | `9ccbc0670318b0f672d53b782fe1490849a4b5e768df29e623443229bbb4fa8e` |
+| x86-64 | `section18-screen-control-amd64` | `6f6f765b50da78cef882dac37d9677cbed07820d3387e0532b27d9d5db8b7bce` |
+
+The clipboard tests passed on 2026-12-01 with nine native RFB tests, three
+headless compositor tests, both focused translation tests, and the production
+RFB backend on AArch64 and x86-64 QEMU guests. The workspace
+`~/.local/state/vinix/section18-screen-clipboard.Cepn0Q` contains the logs,
+kernel checksums, and tested source hashes based on revision
+`b7a4e80873d09b6a1d030938a2350534a82dec16`. Its verified sibling
+`.inventory.json` receipt has SHA-256
+`4c9ffa7702db5de95daf495e4fa157a7e667a9c21f5b26038f1b2e9131f18c95`.
+
+Ten native socket tests and five headless compositor tests passed for the
+file offer, clipboard and input paths. The tested source hashes, patch and
+logs are under `~/.local/state/vinix/section18-screen-file.iRLgc2`. The
+verified sibling `.inventory.json` receipt has SHA-256
+`4d817f6bc556a9976b5c4226c727a3410db4c21d0dd1262eea43f5e7a9bd10dd`.
+
+The Unicode clipboard qualification on 2026-12-01 tested revision
+`cf6a55fb655b2c67372b37962a79a85ac4d1bead`. Fourteen native RFB tests passed
+under AddressSanitizer and UndefinedBehaviorSanitizer. The six clipboard
+and two input headless compositor tests passed, as did the production
+server checks in AArch64 and x86-64 QEMU guests. A stock LibVNCClient 0.9.15
+viewer sent and received UTF-8 over the native Unix socket.
+
+The checked archive `screen-unicode-proof.tar.gz` in
+`~/.local/state/vinix/section18-unicode-clipboard` preserves the tested
+patch, runner logs, complete guest workspaces, and input checksums. Its
+SHA-256 is `b763343ef31504ea712c54ab68fee4ef0bc0a4b678d2163d165033b46147da91`.
+
+### Viewer audio qualification
+
+The December 1, 2026 run tested `885b2188f4b19fabe0a54b8d4309df10e9be8352`.
+The screen-sharing socket tests passed under AddressSanitizer and
+UndefinedBehaviorSanitizer. The package audio tests and the headless
+compositor screen-sharing and input tests passed. Both QEMU guests refused
+the other UID, canceled an in-progress clip and played a newly approved clip
+after the worker released the device.
+
+| QEMU output | Approved frames recorded out of 12,000 | Canceled frames recorded out of 48,000 |
+| --- | ---: | ---: |
+| AArch64 VirtIO sound | 12,000 | 1,024 |
+| x86-64 Intel HDA | 12,000 | 462 |
+
+The checked archive `screen-audio-verified.tar.zst` in
+`~/.local/state/vinix/section18-screen-audio` preserves the complete guest
+workspaces, waveform captures, source patch, logs and kernel checksums.
+Its SHA-256 is `1ad1757801c26ae242703e814f5a6cd074838199b55aab135ba5e3ed1b238687`.

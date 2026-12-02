@@ -92,7 +92,11 @@ pub mut:
 }
 
 pub fn (s &SchedParams) is_realtime() bool {
-	return s.policy == sched_fifo || s.policy == sched_rr || s.policy == sched_deadline
+	return sched_policy_is_realtime(s.policy)
+}
+
+pub fn sched_policy_is_realtime(policy int) bool {
+	return policy == sched_fifo || policy == sched_rr || policy == sched_deadline
 }
 
 // Is this thread scheduled by something other than its turn? SCHED_BATCH is
@@ -411,6 +415,8 @@ pub mut:
 	disk_write_bytes u64
 	net_recv_bytes u64
 	net_send_bytes u64
+	event_wakeups u64
+	idle_dispatches u64
 	// Serializes per-thread accounting and the shared CPU timers, including
 	// simultaneous ticks from threads running on different CPUs.
 	cpu_lock klock.Lock
@@ -1124,6 +1130,9 @@ pub fn set_thread_sched_params_with_util(tid int, params SchedParams, change_uti
 	next.dl_period_end = 0
 	next.dl_abs_deadline = 0
 	t.sched = next
+	$if amd64 && linuxkpi ? {
+		katomic.store(mut &t.linuxkpi_policy, u32(next.policy))
+	}
 	adjust_policy_count(was_special, next.is_special())
 	refresh_priority_donations()
 	return true
@@ -1622,8 +1631,6 @@ pub fn process_stat_line(pid int, tid int, viewer &Namespace) string {
 		priority = -1 - params.priority
 	}
 
-	// Fields 21 to 39, which nothing here keeps, and then rt_priority and
-	// policy in 40 and 41.
 	state := match task_state(process, target) { `Z` { 'Z' } `T` { 'T' } `S` { 'S' } else { 'R' } }
 	shown_pid := if tid == 0 { pid_in(process, viewer) } else { tid_in(target, viewer) }
 	shown_ppid := pid_in(process_at(process.ppid), viewer)
@@ -1668,7 +1675,7 @@ pub fn process_stat_line(pid int, tid int, viewer &Namespace) string {
 	text.add(' 0 ')
 	text.add_unsigned(process.start_time_ticks)
 	text.add(' 0 ')
-	text.add_unsigned(if process.pagemap == unsafe { nil } { u64(0) } else { katomic.load(&process.pagemap.resident_bytes) / memory.page_size })
+	text.add_unsigned(process.pagemap.resident_size() / memory.page_size)
 	text.add(' 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 ')
 	text.add_decimal(params.priority)
 	text.add_byte(` `)
@@ -1738,6 +1745,8 @@ pub fn process_status_text(pid int, tid int, viewer &Namespace) string {
 	}
 	text.add('\nThreads:\t')
 	text.add_decimal(threads)
+	text.add('\nVinixAccountingId:\t')
+	text.add_unsigned(process.accounting_id)
 	text.add('\nVmLck:\t')
 	text.add_unsigned(memory.locked_bytes(process.pagemap) / 1024)
 	text.add(' kB')

@@ -33,6 +33,7 @@ fn run_scenario(name string, mut t Test) bool {
 		'apple-smc-selftest-bare' { scenario_apple_smc_selftest_bare(mut t) }
 		'apple-smc-selftest-legacy' { scenario_apple_smc_selftest_legacy(mut t) }
 		'apple-smc-selftest-options' { scenario_apple_smc_selftest_options(mut t) }
+		'apple-smc-rtc' { scenario_apple_smc_rtc(mut t) }
 		'apple-smc-lid-power' { scenario_apple_smc_lid_power(mut t) }
 		'apple-smc-lid-off' { scenario_apple_smc_lid_off(mut t) }
 		'ahci' { scenario_ahci(mut t) }
@@ -41,6 +42,7 @@ fn run_scenario(name string, mut t Test) bool {
 		'devices' { scenario_devices(mut t) }
 		'bootlog' { scenario_bootlog(mut t) }
 		'net-carrier' { scenario_net_carrier(mut t) }
+		'usb-ethernet' { scenario_usb_ethernet(mut t) }
 		'drivers-sleep' { scenario_drivers_sleep(mut t) }
 		'hda-stall' { scenario_hda_stall(mut t) }
 		'virtio-sound-stall' { scenario_virtio_sound_stall(mut t) }

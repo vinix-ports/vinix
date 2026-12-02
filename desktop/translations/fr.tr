@@ -2053,6 +2053,9 @@ Charge de la batterie : {0}
 activity.energy.current
 Intensité : {0} A
 -----
+activity.energy.package_power
+Puissance du boîtier du processeur (RAPL) : {0}
+-----
 activity.energy.power
 Puissance de la batterie : {0} W
 -----
@@ -2320,6 +2323,33 @@ Ressources
 activity.view.startup
 Démarrage
 -----
+activity.view.groups
+Groupes
+-----
+activity.groups.scope
+Temps GPU des membres échantillonnés
+-----
+activity.groups.skipped
+Processus ignorés : {0}
+-----
+activity.groups.live_count
+Directs / sous-arbre
+-----
+activity.groups.sampled_count
+Processus sondés
+-----
+activity.groups.rss
+RSS échantillonnée
+-----
+activity.groups.live_memory
+Mémoire imputée
+-----
+activity.groups.live_cpu
+CPU du groupe
+-----
+activity.groups.sampled_cpu
+CPU échantillonné
+-----
 activity.startup.launch_ms
 {0} ms
 -----
@@ -2374,6 +2404,33 @@ Les compteurs d'E/S du processus sont indisponibles.
 activity.inspector.io.unknown
 Inconnu
 -----
+activity.inspector.diagnostics
+Historique
+-----
+activity.inspector.resource_group
+Groupe de ressources : {0}
+-----
+activity.inspector.exited
+Le processus s’est arrêté. Le Moniteur d’activité affiche les mesures conservées.
+-----
+activity.inspector.history
+Dernières mesures d’activité
+-----
+activity.inspector.history_time
+{0} depuis le début de la surveillance
+-----
+activity.inspector.history_usage
+Temps CPU {0} · Temps GPU {1} · Mémoire {2}
+-----
+activity.inspector.final_usage
+À la fin · Temps CPU {0} · Temps GPU {1} · Pic de mémoire {2}
+-----
+activity.inspector.history_counters
+Reçus {0} o · Envoyés {1} o · Réveils sur événement {2}
+-----
+activity.inspector.idle_dispatches
+Sélections après inactivité {0}
+-----
 activity.search.done
 Fermer la recherche
 -----
@@ -2400,6 +2457,15 @@ Effacer l'historique (Ctrl-L)
 -----
 activity.history.cleared
 Historique des ressources effacé
+-----
+activity.history.keep
+Garder l’historique
+-----
+activity.history.stop
+Arrêter la sauvegarde
+-----
+activity.history.unavailable
+L’historique privé des ressources est indisponible
 -----
 activity.filter.inactive
 Processus inactifs
@@ -5102,3 +5168,132 @@ Impossible de changer la vitesse du pointeur.
 -----
 settings.pointer.restart
 Redémarrez le bureau pour changer la vitesse du pointeur.
+-----
+tray.share.title
+Partage d’écran
+-----
+tray.share.active_short
+Écran partagé
+-----
+tray.share.description
+Autorisez une personne à voir votre écran.
+-----
+tray.share.invite
+Inviter par SSH
+-----
+tray.share.waiting
+En attente d’une connexion SSH.
+-----
+tray.share.cancel
+Annuler l’invitation
+-----
+tray.share.viewer
+Une personne utilise ce compte.
+-----
+tray.share.confirm
+Partager l’écran avec cette personne ?
+-----
+tray.share.approve
+Partager l’écran
+-----
+tray.share.deny
+Refuser
+-----
+tray.share.active
+Votre écran est partagé en lecture seule.
+-----
+tray.share.stop
+Arrêter le partage
+-----
+tray.share.failed
+Impossible d’ouvrir le socket de partage.
+-----
+tray.share.control
+Partager avec contrôle
+-----
+tray.share.control_active
+Clavier et souris contrôlés à distance.
+-----
+tray.share.control_short
+Contrôle distant
+-----
+tray.share.text.send
+Envoyer le texte copié
+-----
+tray.share.text.receive
+Recevoir le texte distant
+-----
+tray.share.text.discard
+Écarter le texte distant
+-----
+tray.share.text.copy
+Copier le texte distant
+-----
+tray.share.text.waiting
+En attente du texte distant.
+-----
+tray.share.text.failed
+Échec du transfert de texte.
+-----
+tray.share.file.offer
+Proposer un fichier
+-----
+tray.share.file.cancel
+Annuler l’envoi
+-----
+tray.share.file.waiting
+En attente du téléchargement.
+-----
+tray.share.file.sending
+Envoi du fichier…
+-----
+tray.share.file.complete
+Fichier envoyé.
+-----
+tray.share.file.failed
+Échec du transfert.
+-----
+tray.share.file.invalid
+Choisissez un fichier ordinaire de 8 Mio maximum.
+-----
+tray.share.upload.receive
+Recevoir un fichier
+-----
+tray.share.upload.cancel
+Annuler la réception
+-----
+tray.share.upload.waiting
+En attente du fichier du spectateur.
+-----
+tray.share.upload.ready
+Le fichier est prêt à être enregistré.
+-----
+tray.share.upload.save
+Enregistrer le fichier reçu
+-----
+tray.share.upload.invalid
+Choisissez un nouveau nom dans un dossier à vous.
+-----
+tray.share.upload.failed
+L’envoi a échoué ou a expiré.
+-----
+tray.share.upload.saved
+Fichier reçu enregistré.
+-----
+tray.share.audio.allow
+Autoriser un extrait audio
+-----
+tray.share.audio.cancel
+Annuler l’audio du spectateur
+-----
+tray.share.audio.waiting
+En attente de l’extrait audio.
+-----
+tray.share.audio.playing
+Lecture de l’audio du spectateur.
+-----
+tray.share.audio.complete
+Extrait audio lu.
+-----
+tray.share.audio.failed
+L’audio a échoué ou a expiré.

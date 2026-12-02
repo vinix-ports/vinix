@@ -1,9 +1,10 @@
 # Managed QEMU virtual machines
 
-`vinix-vm` imports a raw guest image into a private qcow2 disk and keeps a
-separate firmware-variable image, QMP socket, serial log and execution log per
-VM. It supports x86_64 and AArch64 QEMU machines, 64 MiB to 64 GiB of memory and
-1 to 64 virtual CPUs, subject to available host resources and QEMU support.
+`vinix-vm` creates a private qcow2 disk from a raw guest image or provisions a
+blank disk for an installer. Each VM has a separate firmware-variable image,
+QMP socket, serial log and execution log. It supports x86_64 and AArch64 QEMU
+machines, 64 MiB to 64 GiB of memory and 1 to 64 virtual CPUs, subject to
+available host resources and QEMU support.
 
 ```
 v -enable-globals -gc none -cc gcc -o vinix-vm tools/development/vm.v
@@ -19,25 +20,25 @@ then quit and retire the owned process group. Exit status is saved in
 `exit.json`. A file lock prevents a second manager or offline snapshot operation
 from opening a running VM. A failed or killed manager never signals a saved PID.
 
-A monitor or agent endpoint that still accepts connections blocks restart and
-every offline snapshot operation, including recovery, even after the manager
-has died. The one-second transport probe does not require a QMP greeting or status reply:
-a silent or malformed service is still occupied. Only a missing socket or an
+A monitor, agent or serial endpoint that still accepts connections blocks
+restart and every offline snapshot operation, including recovery, even after
+the manager has died. The one-second transport probe treats a silent or
+malformed service as occupied. Only a missing socket or an
 explicit connection refusal counts as inactive. Other connection errors and
 timeouts keep the operation blocked. Unexpected files, directories and symlinks
-at either `qmp.sock` or `agent.sock` are preserved for inspection. Use the
+at `qmp.sock`, `agent.sock` or `serial.sock` are preserved for inspection. Use the
 existing monitor to stop a surviving VM; an unresponsive monitor requires
-manual inspection rather than automatic socket removal or PID-based signaling. A missing monitor path does
-not make a reachable agent channel safe to replace or its VM safe to snapshot.
+manual inspection. The agent and serial endpoint checks also run if the monitor
+path is absent.
 
 Startup takes the VM lease and then the agent-query lease before checking or
-replacing either endpoint. An active query refuses startup before sockets or
+replacing endpoints. An active query refuses startup before sockets or
 execution logs are changed. Queries are refused while QEMU initializes its
-channels. After a successful QMP status check, startup verifies the configured
-agent socket exists and is owned by the caller, then releases the query lease
-while retaining the VM lease. Cancellation, child failure and spawn errors also
-release the query lease. An abandoned socket with an explicit connection
-refusal can still be removed during startup.
+channels. After a successful QMP status check, startup verifies that enabled
+agent and serial sockets exist and belong to the caller. It then releases the
+query lease while retaining the VM lease. Cancellation, child failure and spawn
+errors also release the query lease. Startup can remove an abandoned socket
+after an explicit connection refusal.
 
 Example configuration (supply actual hashes from `vinix-build hash`):
 
@@ -70,11 +71,156 @@ run QEMU. `jit: true` requests Vinix's existing `VINIX_ALLOW_WX` execution mode;
 the kernel still requires an administrator-authorized executable mount. The
 manager never modifies mount policy, identities, capabilities or device access.
 
+## Install from an ISO
+
+For a fresh guest, replace `disk` in the configuration with the desired sparse
+disk size. Add the absolute path and SHA-256 of a bootable UEFI ISO that matches
+the guest architecture. Enable the serial console for interactive access.
+
+```json
+  "disk_size_mib": 8192,
+  "installer_iso": {"path": "/home/developer/alpine.iso", "sha256": "ISO_HASH"},
+  "serial_console": true
+```
+
+`disk_size_mib` accepts 64 to 4,194,304 MiB. An existing raw disk pin can also
+be used with an installer ISO for recovery. `init` imports the ISO into the
+private state directory and verifies that copy. `start-install` verifies the
+copy again and presents it to the guest as a read-only virtio-SCSI CD-ROM with
+boot priority over the existing virtio disk. For a serial install, select media
+with both guest storage drivers and serial support in its bootloader and installer.
+[QEMU device boot order](https://www.qemu.org/docs/master/system/bootindex.html)
+
+```
+./vinix-vm init vm.json /home/developer/vm-state
+./vinix-vm start-install /home/developer/vm-state
+```
+
+Connect to the VM's serial port from a second terminal with a Unix-socket client.
+For example, `socat STDIO,raw,echo=0 UNIX-CONNECT:/home/developer/vm-state/serial.sock`
+provides interactive input and output. `nc -U /home/developer/vm-state/serial.sock`
+can be used for a line-oriented console. The socket is inside the caller's
+private state directory, and QEMU writes serial output to `serial.log` even
+when no client is attached. Some guests require explicit serial boot arguments,
+for example `console=ttyS0,115200` with the x86_64 Alpine 3.22.2 installer.
+
+After the installer shuts down or reboots the VM, use `vinix-vm start STATE`
+to boot the installed disk with the CD-ROM detached. You can delete the state
+directory's `installer.iso` when you no longer need `start-install`. The serial
+console is available in both start modes, with login handled by the guest OS.
+
+On 1 December 2026, QEMU 11.1.3 booted the published Alpine Standard 3.22.2
+ISOs and accepted serial input at an interactive root shell on AArch64 HVF and
+x86_64 TCG on a Darwin ARM host. On AArch64, `setup-disk -s 0 -m sys /dev/vda`
+installed Alpine to the managed 2 GiB qcow2. With the ISO removed from the VM
+directory, `start` booted twice, mounted `/dev/vda2` as writable ext4 and
+retained a file written in the first disk boot. The guest saw no optical drive
+on either disk boot. The x86_64 guest confirmed a read-only ISO mount and a
+visible virtio target disk. The host regression also checks bad disk sizes,
+pinned media, refusal of altered or symlinked media, QMP read-only attachment,
+and preservation of occupied consoles across starts and snapshots. Linux
+ELF64 cross-staging passed for both architectures. The x86_64 installed-disk
+boot remains open.
+[Alpine AArch64 releases](https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/aarch64/),
+[Alpine x86_64 releases](https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/x86_64/)
+
+The checksummed result bundle is at
+`/Users/alex/.cache/vinix-vm-install-20261201` with base revision, changed-source
+hashes, serial transcripts, image check and staging receipts. Its `SHA256SUMS`
+hash is `00419883234ca557d42cde30bb349a6831bb97b5e7670150f672536fa2c1bb83`.
+
+### Vinix-hosted AArch64 installer
+
+The QEMU system layer stages both the emulator and `qemu-img` from the same
+Alpine package closure. Both binaries from Alpine
+3.21 revision `9.1.2-r1` passed the stage and ELF checks. The Vinix-hosted
+control booted the 28 November release kernel under HVF and ran the staged
+emulator under TCG inside Vinix. The fixture verified that an unapproved JIT
+exec failed for UID/GID 1000. A read-only bind mount then authorized JIT for
+the emulator directory. The ordinary account ran `vinix-vm init` to create
+the private 2 GiB disk and `start-install` to boot Alpine 3.22.2. The fixture
+logged in on the serial socket, verified the target disk and ISO content, and
+stopped QEMU through `vinix-vm stop`. This check covers the installer boot
+inside an initramfs-booted Vinix host. Hosting from an installed Vinix system
+and native hardware acceleration remain open.
+[QEMU system layer](../../docs/qemu-nested.md)
+
+The retained bundle at `/Users/alex/.cache/vinix-vm-native-20261201` has the
+release kernel and runtime pins, configuration, package inventory and boot
+transcript. Its `SHA256SUMS` hash is
+`e2218fbd5470c7e70ecee1982c44a95a5d8d79c7d7d565f17d7d43ddd3c74431`.
+
+The two host initramfs inputs were restored byte for byte from the boot ISO
+and a Zstandard delta. The ISO, delta and restoration instructions are retained
+at `/Users/alex/.local/state/vinix/section17-arm-vm-initramfs-archive-20261201`.
+The archive's `SHA256SUMS` hash is
+`dab2aa0e9c1d4dc9119cc490e4e13fa7fa0d05919b16a5d7eaec3ddd81bd3176`.
+
+The disk-install fixture supplies a signed Alpine package repository through
+a read-only 9p mount. The installer serves that mount on its own loopback
+interface so Alpine's target-root APK transaction can fetch packages with
+both QEMU network adapters disabled. The first attempt created the ext4
+root, installed ARM64 EFI GRUB and generated the installed initramfs, then
+reported that the staged repository lacked `openssl-3.5.9-r2`. The stager
+now includes `openssl` and `ssl_client` from the live package world.
+
+On 1 December 2026, UID/GID 1000 installed Alpine on the 2 GiB qcow2 with the
+corrected closure and let the installer power down. Both subsequent starts
+mounted `/dev/vda2` as writable ext4 and confirmed the optical drive was
+absent. The first start wrote a receipt and powered down. The second found
+the receipt and powered down, then `qemu-img check` passed. The live installer
+reported a RAM-root remount warning during its poweroff.
+
+The retry used fixture revision `1b47dfcb9b46442a89e122129f052e9e157535d6`.
+The boot media, package pins and serial transcripts for both runs are retained
+at `/Users/alex/.cache/vinix-vm-native-disk-20261201`. The retry's
+`delta-result.sha256` hash is
+`665909e36089f91fd2c72a3b37a99120835a6bbee3b9267242c91c747d62dbf9`.
+
+To run the installer and disk-boot check, provide a fresh directory in
+`VM_CHECK`, a built AArch64 Vinix kernel directory in `VM_CHECK_KERNEL`, a
+verified Alpine Standard 3.22.2 AArch64 ISO in `VM_CHECK_ISO` and the V process
+runtime source `vlib/os/execute_capture_nix.c` in `VM_CHECK_V_RUNTIME`.
+
+```sh
+VINIX_QEMU_SYSTEM_BUILD_DIR="$VM_CHECK/qemu" ./scripts/build-qemu-system-aarch64.sh
+v -gc none -cc cc run tools/development/stage.v aarch64 "$VM_CHECK/development"
+
+VM_CHECK_ROOT="$VM_CHECK/qemu/staging"
+mkdir -p "$VM_CHECK_ROOT"/{opt/qemu,home/developer,dev,proc,sys,run,tmp,sbin}
+chmod 1777 "$VM_CHECK_ROOT/tmp"
+install -m755 "$VM_CHECK_ROOT/usr/bin/qemu-system-aarch64" "$VM_CHECK_ROOT/opt/qemu/"
+install -m755 "$VM_CHECK/development/usr/bin/vinix-vm" "$VM_CHECK_ROOT/usr/bin/"
+install -m644 "$VM_CHECK_ISO" "$VM_CHECK_ROOT/opt/installer.iso"
+v -cc cc run tools/development/vmfixture/native-repository.v "$VM_CHECK_ROOT/opt/packages"
+(cd "$VM_CHECK_ROOT/opt/packages" && shasum -a 256 -c SHA256SUMS)
+v -nocache -gc none -cc cc run tools/development/vmfixture/native-config.v "$VM_CHECK_ROOT"
+COPYFILE_DISABLE=1 tar --format=ustar -cf "$VM_CHECK/rootfs.tar" -C "$VM_CHECK_ROOT" .
+
+v -os linux -arch arm64 -nocache -gc none -d no_backtrace -d no_segfault_handler \
+  -o "$VM_CHECK/native-install.c" tools/development/vmfixture/native-install.v
+aarch64-linux-musl-gcc -static -O2 -std=gnu11 -D_GNU_SOURCE \
+  "$VM_CHECK/native-install.c" "$VM_CHECK_V_RUNTIME" -o "$VM_CHECK/native-install" -lm -lpthread
+VINIX_QEMU_NETWORK=0 VINIX_QEMU_SMP=2 ./tests/docker/run_vm --no-build \
+  --kernel-dir "$VM_CHECK_KERNEL" --state-dir "$VM_CHECK/boot" --mem 4096 --timeout 1100 \
+  --init "$VM_CHECK/native-install" --initramfs "$VM_CHECK/rootfs.tar" \
+  --pass-marker 'NATIVE VM DISK INSTALL PASS' --fail-marker 'NATIVE VM INSTALL BOOT FAIL'
+```
+
+The package stager selects an ARM64 closure from Alpine v3.22 `main` and
+records its checksums. Reuse a retained package directory to replay the exact
+same package versions. For the shorter installer-boot control, skip the two
+package staging lines and select `NATIVE VM INSTALL BOOT PASS` with a 240-second
+deadline. [Alpine package repository](https://dl-cdn.alpinelinux.org/alpine/v3.22/main/aarch64/)
+
+## Networking, file sharing and guest queries
+
 Network access is disabled unless `network` is true. User-mode networking needs
 no tap device or root. Optional SSH forwarding binds only to 127.0.0.1; SSH
 authentication and the guest server remain the guest's responsibility. The
 shared directory is explicitly selected and exposed read-only through virtio-9p.
-A guest needs a working 9p driver; Vinix's own 9p guest support is unqualified.
+Vinix guests can mount the export with the native 9p driver. The managed
+read-only qualification covers both architectures. [Vinix guest share check](#vinix-guest-share-check)
 The guest-agent option creates a private `agent.sock` endpoint connected to
 `org.qemu.guest_agent.0`; a Linux guest can run its packaged `qemu-ga` there.
 This command does not expose remote control, inject credentials, or install
@@ -210,9 +356,11 @@ and raw images can be removed after import.
 `v -enable-globals -cc cc test tools/development/vmcore` exercises real QEMU:
 two CPUs, pause/resume/status/quit, concurrent-start and live-snapshot refusal,
 disk write/restore, paired firmware restore and independent VM variables.
-Set `VINIX_VM_TEST_FIRMWARE` to the QEMU firmware directory if needed. These
-host tests do not qualify a guest OS, hardware virtualization or Vinix-hosted
-QEMU. See QEMU's [QMP specification](https://www.qemu.org/docs/master/interop/qmp-spec.html)
+Set `VINIX_VM_TEST_FIRMWARE` to the QEMU firmware directory if needed. The
+lifecycle and installer tests copy firmware into `/tmp` by default. Set
+`VINIX_VM_TEST_TMPDIR` to a short absolute directory on a volume with room
+for the firmware copies and Unix sockets. These host tests cover QEMU command
+and state handling. See QEMU's [QMP specification](https://www.qemu.org/docs/master/interop/qmp-spec.html)
 and [image tool documentation](https://www.qemu.org/docs/master/tools/qemu-img.html).
 
 On 15 October 2026 the snapshot-identity regressions reproduced wrong disk
@@ -299,3 +447,73 @@ All nine host VM/QMP test files pass with QEMU 11.1.1 and V `be2eb40`.
 The updated CLI also builds as static Linux ELF64 for AArch64 and x86_64,
 with both machine IDs checked. Source/compiler/binary hashes, logs and the
 receipt are retained locally in `/tmp/vinix-vm-channels-build-29279`.
+
+## Alpine guest integration check
+
+The qualification runner boots a pinned Alpine Standard 3.22.2 ISO through
+`vinix-vm`. It installs Alpine's signed OpenSSH and QEMU guest-agent packages
+from the read-only share without using the guest network for installation.
+The guest verifies the share contents and gets `EROFS` when it attempts a
+write. The runner checks that the real guest agent enables exactly the five
+configured read-only RPCs and returns Alpine OS and interface details. It then
+uses a test key and a pinned SSH host key to log in as `vmcheck` through the
+loopback forward and read the same file.
+
+Choose `ARCH` (`aarch64` or `x86_64`), `ACCEL`, `FIRMWARE_DIR`, the verified
+`ALPINE_ISO` and its `ISO_SHA256`. Use a short writable `VM_QUALIFY` directory
+with room for an ISO copy and writable firmware state.
+
+```sh
+v -cc cc run tools/development/vmfixture/native-repository.v \
+  "$VM_QUALIFY/repo" --guest "$ARCH"
+(cd "$VM_QUALIFY/repo" && shasum -a 256 -c SHA256SUMS)
+v -enable-globals -cc cc run tools/development/qualify-vm.v \
+  "$ARCH" "$ACCEL" "$FIRMWARE_DIR" "$ALPINE_ISO" "$ISO_SHA256" \
+  "$VM_QUALIFY/repo" "$VM_QUALIFY/run"
+```
+
+Use a retained repository to replay exact APK versions. The run directory
+contains the serial transcript, four agent replies and the SSH readback.
+[Alpine release media](https://dl-cdn.alpinelinux.org/alpine/v3.22/releases/)
+
+On 1 December 2026, the check passed on macOS with QEMU 11.1.3 under HVF for
+AArch64 and TCG for x86-64. Both used QEMU guest agent `10.0.0-r1` and OpenSSH
+`10.0_p1-r11` from the signed Alpine repositories. Four host QMP and APK
+resolver test files also passed. The run used source `a516f86498ebbbc4c2bbe10eae521bbfb1899e3a`.
+The ISO pins, signed packages, VM configuration, transcripts and readbacks are
+retained under `/Users/alex/.local/state/vinix/section17-vm-integration-20261201`.
+All 74 files matched `SHA256SUMS`, whose SHA-256 is
+`ef2ca9e461fc7399b68457b821a76ab30b88560ebd423a13ee875ee710eaf190`.
+
+## Vinix guest share check
+
+The test builds a small fixture ISO from a pinned Vinix kernel and boots it
+through `vinix-vm start-install`. It mounts `vinix-share` through the guest's
+native driver. A child with UID/GID 1000 reads the host file, then receives
+`EROFS` on truncate and create. The guest requests a writable mount and the
+fixture directory allows writes, so the refusals exercise the export's policy.
+The host edits the original file in place and the child sees the new bytes on
+its existing descriptor. The guest closes the descriptor and unmounts the
+share before the manager stops QEMU.
+
+Set `ARCH` and `ACCEL` for the selected guest, `FIRMWARE_DIR` to the QEMU EFI
+directory, `KERNEL` to its built Vinix ELF, and `KERNEL_SHA256` to the verified
+digest. Use a short, fresh `VM_QUALIFY` output path for the private VM state.
+
+```sh
+v -enable-globals -cc cc run tools/development/qualify-vinix-share.v \
+  "$ARCH" "$ACCEL" "$FIRMWARE_DIR" "$KERNEL" "$KERNEL_SHA256" "$VM_QUALIFY"
+```
+
+The runner verifies the kernel embedded in the fixture ISO, the serial
+verdict, the host file's identity and contents, and the manager exit status.
+It retains the VM configuration, serial log and qualification receipt.
+
+On 2 December 2026, source `6539bb114` passed in macOS-hosted QEMU 11.1.3
+with ARM64 HVF and x86-64 TCG. The ARM64 guest used legacy virtio MMIO and
+the x86-64 guest used transitional PCI. All seven VM manager test files and
+the production 9p protocol and transport host suite passed. The fixture
+images, VM state, source pin, tool versions and logs are retained under
+`/Users/alex/.local/state/vinix/managed-9p.sBWx5p`. All 94 files matched
+`SHA256SUMS`, whose SHA-256 is
+`e916f314a1d7694d1bad844e35f4a1656fd250448278f3d36fe8e1aa39074cd9`.

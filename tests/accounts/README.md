@@ -44,6 +44,8 @@ personal-file retention through the real package CLI.
 
 | Scenario | What must hold |
 | --- | --- |
+| `admin` | The installed CLI exposes scoped help and read-only network status, rejects malformed arguments and denies administrative changes to an ordinary account. Successful changes name the authenticated caller in the audit log. An oversized legacy log migrates to a private previous file. A substituted symlink leaves its target untouched, and the kernel still records the decision. |
+| `service-admin` | An ordinary account uses the installed admin CLI and its own password to start, stop, enable and disable an existing service. The worker runs as that account. Direct public mutations and a wrong password are refused. Temporary overrides end on broker restart and saved settings survive. The root audit log records successful and refused authentication actions. |
 | `sudo` | The authentication service requires administrator membership and the caller's own password, honors the login throttle, and returns the elevated command's status. The command receives literal arguments, the caller's working directory and standard streams, and a fixed root environment. Root can run a command without a password. The terminal prompt hides the password and restores echo on completion and interruption. The audit log records the caller, command name and outcome. |
 | `packages` | Signed local installation through the real package CLI; a root launch re-executes it as the configured ordinary account with empty supplementary groups, empty capabilities, no new privileges and login attribution. A sandbox substitute checks the exec boundary and passes the literal document to the signed native payload, which writes private data as the user and exits with status 37. Missing launch identity fails, publisher revocation is rechecked by the ordinary child, and removal retains personal data. This checks the session handoff, not the real pledge/unveil enforcer or graphical runtime. |
 | `accounts` | A registration record written the way the desktop wrote it becomes the first administrator, with the same password and the files that were kept for it under `/root/home`, now reached through `/home`. `vinix-account` adds an administrator and an ordinary account; `/etc/shadow` is 0600 and root's; homes are 0700 and their owners'. As the ordinary account: no reading or listing another home, even of a file whose own mode would allow it; no reading `/etc/shadow`; no writing `/etc`, the action directory, a program or `/home`; reading and writing its own home and `/tmp`. The administrator's account is refused the same things. `vinix-session run` gives a process with the account's three uids and gids, its groups, empty effective, permitted and bounding capability sets, `no_new_privs`, its home as directory and environment, and a private `/run/user/<uid>`; it refuses a session for root, and refuses to run for anyone but root. Locking keeps the password and stops it matching; a short password, demoting the last administrator and `vinix-account` run by an account are refused; removing an account removes its group, memberships, password record and home. |
@@ -53,6 +55,41 @@ personal-file retention through the real package CLI.
 | `sessions` | `vinix-session manager` with stand-ins for the login screen and the desktop that speak its protocol. The login screen runs as `greeter`, as a login of its own, holding the seat; a request that is none, a wrong password, the `greeter` account and root are all refused a session. Sam logs in: a session with Sam's uid, a login number of its own, the seat, and Sam marked as the person at the machine. Sam asks to switch; Alex logs in and gets a different login and the seat. Meanwhile Sam's first process and one that left its process group and terminal session are both stopped, and neither is gone. Alex logs out; Sam logs in again and is continued in the same process and the same login, with the seat. When Sam's session ends, what it left running ends with it, nobody is marked as at the machine, and the login screen -- shown four times in all -- holds the seat again. |
 | `audit` | After an account in a login session ran the sweep and gave a wrong password, and an administrator ran an action: the kernel's stream holds a refused `policy` record for the host name, restart, mount and the clock, and refused `network`, `signal`, `identity`, `seat` and `file` records, each with the account's uid, its login uid and a login session that is not the system's; the refused port is 80 and the signalled process is 1; three logins are recorded; root outside any login is recorded as allowed to set the host name; the authentication service's refusal and its run of an action are there as `service` records in the callers' logins. An account can read neither stream nor the log directory, and its attempt to report a record of its own is refused and leaves nothing. The collector writes every record once to a 0600 log in a 0700 directory, adds nothing on a second pass, and after 600 refusals between two passes writes exactly one gap whose numbers match the kernel's count; with a small size and two kept, more records leave exactly the log and two set-aside logs. |
 | `keyring` | As an account in a login session, with the service running: no store, then one made (a 39-character recovery key; a second `init` refused), a secret set, read back, listed; locked, when reading is refused; a wrong password refused and the right one accepted; the password changed, the old one then refused, and a change with the wrong old password refused; a wrong recovery key refused, the right one opening the store, setting a new password and being replaced, after which the old recovery key is refused; the socket 0600 in a 0700 directory. On disk the store is the account's, 0600, one item, and holds neither the secret, the names it is stored under nor any of the passwords. Another account cannot read it; root is told it has no store. Then two logins through the session manager: the account with a store finds it open, with its secret, as soon as its session's first program asks; the account without finds none and none is made; and no keyring service is left when the sessions are over. |
+
+## Authentication audit receipts
+
+Revision `4fd6d3575` passed `admin` and `audit` on both AArch64 and x86-64
+in QEMU using the retained managed-DNS kernels. The native `authcore` suite
+also passed. Eight concurrent writers produced 800 exact records across the
+current and previous logs, with both files at most 256 KiB. The tests cover
+legacy and interrupted writes, private modes, link substitution and continued
+kernel reporting during file failure.
+
+The complete retained test workspace is in
+`~/.local/state/vinix/section18-auth-audit-retention/audit-retention.tar.zst`.
+Its SHA-256 is
+`c379c054bd1ce060af7ea526eeb2e0f01c7100c28affd517c9882f8c199db90a`.
+The decoded archive was checked against the complete source workspace and
+includes the pinned kernel hashes, the source revision, and the guest logs.
+
+## Service administration receipts
+
+The `service-admin` scenario passed on AArch64 and x86_64 for revision
+`fc3052969`. The guest ran the installed CLI, authentication daemon, desktop
+broker and service runner. The native `desktop/tools/test-services.v` suite
+also passed, including the heap checks for repeated status reads and rejected
+service starts.
+
+The complete QEMU workspaces and verified `.inventory.json` receipts are under
+`~/.local/state/vinix`.
+
+| Architecture | Workspace | Inventory SHA-256 |
+| --- | --- | --- |
+| AArch64 | `section18-service-admin-arm64-release` | `4246b08119b654ecea2a1032a409bbe58721fedc1bda5839bb0960ed8f307319` |
+| x86_64 | `section18-service-admin-amd64-release` | `017654cd5d93966faea7f0463a44d34c2b5ff55c75d6ef84ef908dc07a40c69e` |
+
+The same directory holds `section18-service-admin-host.log` with SHA-256
+`6ee016c503165b9b340690b587358854b28da9b5c5e6e4f768183c381cc6d767`.
 
 ## What this does not cover
 

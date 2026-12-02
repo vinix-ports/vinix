@@ -50,12 +50,35 @@ A service reports by writing one line, `<pid> <0|1> <label>`, as root with
 
 ## The collector
 
-    vinix-security-events            # until stopped
-    vinix-security-events --once     # one pass
+The desktop image starts continuous collection during desktop boot. An
+administrator can run these commands locally or through an SSH terminal
+with the same authentication and audit rules as other `vinix-admin` actions.
 
-Four times a second it reads the snapshot and appends what is new to
-`/var/log/vinix-audit/events.log`, one line a record, and syncs the file
-before it counts a record as kept:
+    vinix-admin services audit-status
+    vinix-admin services audit-flush
+
+Status reads one kernel snapshot and reports aggregate fields. `log-through`
+shows the last sequence covered by an event or a gap in this boot's log.
+`pending` counts sequences past that watermark at the time of the sample.
+`kernel-overwritten` counts every record that left the ring, including
+records collected before they rolled out. `collector running` means a background
+collector currently holds the private lock. The lock survives in-place restarts,
+excludes a second background collector, and is released when the process exits.
+An unlocked file left after an exit yields `collector stopped`.
+Flush appends and syncs the sample before printing the updated watermark.
+Records generated after that sample are collected on a later pass, including
+the flush action's own outcome.
+
+Root can run `vinix-security-events --once` for a quiet pass or
+`vinix-security-events` for continuous collection on another root. In
+continuous mode it reads at most 256 KiB per snapshot, four times a second.
+After 32 polls it reloads the running executable in the same process and
+picks up its cursor from the private log. This resets the heap of the static
+collector and applies changes from `/etc/vinix/audit.conf`. Each pass appends
+new records to `/var/log/vinix-audit/events.log` and syncs the file
+before it counts a record as kept. Collectors and flush requests serialize
+each append and rotation using the private log directory. On a system image
+that directory is root-owned with mode `0700`.
 
     event boot=<id> seq=412 ns=<since boot> collected=<unix time> kind=network result=denied pid=311 tid=311 uid=1001 euid=1001 login=1001 session=4 arg=80 label=bind
     loss boot=<id> first=6 last=149 count=144 collected=<unix time>
@@ -93,8 +116,7 @@ decision, and these three numbers are the only place it is made.
   tamper-evident one: there is no chaining, no signing and no copy elsewhere.
 - Between two passes the kernel keeps 256 records. A burst larger than that
   is partly lost, and said to be.
-- Nothing starts the collector at boot yet: a system that wants the record
-  starts `vinix-security-events` beside `vinix-authd`.
+- Logs survive a reboot when the filesystem backing `/var/log` persists.
 - The log's lines are this tool's own format, not Linux's audit format;
   `ausearch` and its like do not read it.
 
@@ -104,6 +126,75 @@ decision, and these three numbers are the only place it is made.
 random input), what counts as new, gaps, reboots, resuming from a log and
 the settings. `iotest/io_test.v` runs the built collector against snapshots
 in a file: once-only writing, setting aside and deleting, half a line, and
-what it refuses. The `audit` scenario of
-[`tests/accounts`](../../tests/accounts/README.md) boots a kernel and checks
-the real stream and the real collector.
+what it refuses. It also checks aggregate status, duplicate collector refusal,
+concurrent flushes, and watermark recovery after an interrupted rotation.
+The `audit` scenario of [`tests/accounts`](../../tests/accounts/README.md)
+boots a kernel and checks the real stream, collector and authenticated
+administrator commands.
+
+The desktop boot fixture runs the actual desktop init and installs an
+observer in place of the graphical session manager. The observer generates
+one privileged event, checks its presence and privacy in the log created by
+init's collector, and checks that the collector reports running.
+
+```sh
+v -path '@vlib|@vmodules|.|tests/hardware-platform' run tests/security-events-boot/run.v \
+    x86_64 /path/to/kernel /path/to/collector /path/to/alpine/bin/busybox /path/to/new-state
+```
+
+For AArch64, pass `aarch64` and the linked native desktop init in place of
+BusyBox. The fixture stages the matching musl loader when the supplied
+BusyBox has one next to its Alpine root's `bin` directory.
+
+## Qualification
+
+The operator commands landed in `9722d4915`. The `audit` and `admin` scenarios
+passed on AArch64 and x86-64 QEMU, including the final lock change in
+`4cf91a4c9`. The guests checked help, privilege refusal at the CLI and daemon,
+aggregate output, record retention and caller attribution. The account
+stager produced a static collector for each architecture.
+
+The native collector tests covered concurrent flushes, interrupted rotation
+and refusal of an accessible lock directory. The authentication log test
+passed 35 runs with eight writers and 800 records per run after moving its
+lock to the private directory.
+
+The source patches, host tests, staged tools and QEMU workspaces are archived
+at `~/.local/state/vinix/section18-audit-control.NDFCWx/audit-control.tar.zst`.
+SHA-256 `c6f935be65b6911128e9718fa778449ef8d35bf999f0932e4c2ce46172796ab5`. A full comparison of decoded bytes and entry metadata
+against the source workspace passed.
+
+### Desktop boot qualification
+
+Revision `70a987172` passed the desktop boot fixture on AArch64 and
+x86-64 in QEMU. The real init started collection before launching the
+observer in the graphical manager's place. The observer found its boot
+event in the root-owned `0600` log. The `audit` and `admin` scenarios
+also passed on both architectures. The audit scenario observed continued
+collection after moving the running executable and allowing it to reload
+the same inode.
+
+Native tests checked overlong snapshots, configuration reload, rotation
+and uninterrupted sequence numbers. Peak resident memory was 10,352 KiB
+over 60 measurements with a full 256-record ring.
+
+The source, native logs, boot init and guest workspaces are archived at
+`~/.local/state/vinix/section18-security-events-boot/collector-boot.tar.zst`.
+Its SHA-256 is `b3052ddf5a209b785ca2e0d5c1f3045304673b1fb483a8307754ba53c3a51cda`. The decoded archive matched the complete
+source workspace's bytes, paths, modes, types and link targets.
+
+### Collector status qualification
+
+Revision `a9107c471` passed the `audit`, `admin`, and desktop boot scenarios
+on AArch64 and x86-64 QEMU. An authenticated administrator saw the collector
+running. Both guests kept that status across in-place restarts, refused a
+second collector and reported stopped after termination. Both desktop init
+programs started a collector that reported running and persisted the observer's
+event. Native tests also passed, with peak resident memory of 10,320 KiB
+over 60 measurements with a full 256-record ring.
+
+The staged tools, source patch, boot input digests and full workspaces are in
+`~/.local/state/vinix/section18-audit-liveness/collector-liveness.tar.zst`.
+Its SHA-256 is `66899226c153e7d5914f36ca86625fcebf3c4dfdfc346f9bc85b515f8d021104`.
+A full comparison of the decoded archive verified every path, file's bytes,
+type, mode and link target against the original workspace.

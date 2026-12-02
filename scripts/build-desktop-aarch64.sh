@@ -34,6 +34,8 @@ APP_CACHE_DIR="${VINIX_AARCH64_APP_CACHE:-$SCRIPT_DIR/build-aarch64-desktop-apps
 USERLAND_BUILD_DIR="${VINIX_AARCH64_USERLAND_BUILD_DIR:-$SCRIPT_DIR/build-aarch64-userland}"
 SYSROOT="${VINIX_AARCH64_SYSROOT:-$USERLAND_BUILD_DIR/staging}"
 DEVTOOLS_ARCHIVE="${VINIX_AARCH64_DEVTOOLS_ARCHIVE:-$USERLAND_BUILD_DIR/alpine-devtools.tar}"
+ALPINE_UTILITIES_RECEIPT="usr/share/vinix/provenance/alpine-utilities.json"
+ALPINE_MINIROOTFS_RECEIPT="usr/share/vinix/provenance/alpine-minirootfs.json"
 LLVM_BIN="${LLVM_BIN:-/opt/homebrew/opt/llvm/bin}"
 if [ ! -x "$LLVM_BIN/clang" ]; then
     LLVM_CLANG="$(command -v clang || true)"
@@ -152,6 +154,7 @@ write_staging_cache_manifest() {
     printf 'package-image=%s\n' "$package_key"
     for input in \
         "$BASE_INITRAMFS" "$DEVTOOLS_ARCHIVE" "$SYSROOT" \
+        "$SYSROOT/$ALPINE_UTILITIES_RECEIPT" \
         "$PYTHON_STAGING" "$NETWORK_TOOLS_STAGING" "$X11_STAGING" \
         "$VLANG_STAGING" \
         "$FIREFOX_STAGING" "$CHROMIUM_STAGING" "$LIBREOFFICE_STAGING" \
@@ -636,7 +639,7 @@ V_REAL="$V_DIR/$(basename -- "$V")"
 LLD_FOR_CACHE="$(command -v "${LD_LLD:-ld.lld}" || true)"
 DESKTOP_CACHE_ARGS=(
     --staging "$DESKTOP_CACHE_DIR"
-    --value desktop-aarch64-command-v2
+    --value desktop-aarch64-command-v3
     --source "$APP_SRC" --source "$UI2_MODULES/ui2"
     --source "$V_REAL" --vlib "$(dirname "$V_REAL")/vlib"
     --source "$CC_SHIM"
@@ -696,6 +699,7 @@ if [ "$DESKTOP_CACHE_HIT" -eq 0 ]; then
     "$V" -no-memory-limit -os linux -arch arm64 -gc none -manualfree -enable-globals -prod \
         -d glibc \
         -d ui2_headless \
+        -d "vinix_build_epoch=$(date +%s)" \
         -path "@vlib|$UI2_MODULES|@vmodules|$SCRIPT_DIR|$SCRIPT_DIR/third_party|$SCRIPT_DIR/tools/accounts" \
         -o "$BUILD_DIR/desktop.c" "$APP_SRC"
 
@@ -737,6 +741,7 @@ if [ "$MESA_DESKTOP" -eq 1 ]; then
         "$V" -no-memory-limit -os linux -arch arm64 -gc none -manualfree -enable-globals -prod \
             -d glibc \
             -d ui2_headless -d gfx_mesa \
+            -d "vinix_build_epoch=$(date +%s)" \
             -path "@vlib|$UI2_MODULES|@vmodules|$SCRIPT_DIR|$SCRIPT_DIR/third_party|$SCRIPT_DIR/tools/accounts" \
             -o "$BUILD_DIR/desktop-mesa.c" "$APP_SRC"
         # A fixed-address executable: as PIE it would have thousands of relative
@@ -796,7 +801,8 @@ fi
 if [ ! -x "$NETWORK_TOOLS_STAGING/usr/bin/pkg" ] ||
    [ ! -x "$NETWORK_TOOLS_STAGING/sbin/apk" ] ||
    [ ! -x "$NETWORK_TOOLS_STAGING/usr/sbin/sshd" ] ||
-   [ ! -x "$NETWORK_TOOLS_STAGING/usr/lib/ssh/sshd-session" ] ||
+   [ ! -x "$NETWORK_TOOLS_STAGING/usr/lib/ssh/sshd-session.pam" ] ||
+   [ ! -s "$NETWORK_TOOLS_STAGING/etc/pam.d/vinix-sshd" ] ||
    [ ! -s "$NETWORK_TOOLS_STAGING/etc/vinix-pkg/base-world" ]; then
     echo "ERROR: desktop needs the package layer in $NETWORK_TOOLS_STAGING" >&2
     echo "Run ./scripts/build-network-tools-aarch64.sh first." >&2
@@ -1032,8 +1038,11 @@ if [ "$REUSE_STAGING" -eq 0 ]; then
         fi
         # sshd needs the Alpine account database, including its dedicated
         # privilege-separation user, even on a compact image.
-        tar xf "$BASE_INITRAMFS" -C "$STAGING" ./bin/busybox \
-            ./etc/passwd ./etc/group ./etc/shadow
+        base_members=(./bin/busybox ./etc/passwd ./etc/group ./etc/shadow)
+        if archive_has_members "$BASE_INITRAMFS" "./$ALPINE_MINIROOTFS_RECEIPT"; then
+            base_members+=("./$ALPINE_MINIROOTFS_RECEIPT")
+        fi
+        tar xf "$BASE_INITRAMFS" -C "$STAGING" "${base_members[@]}"
         tar xf "$DEVTOOLS_ARCHIVE" -C "$STAGING"
 
         # The terminal runs zsh, which the developer-tools archive does not carry.
@@ -1044,10 +1053,11 @@ if [ "$REUSE_STAGING" -eq 0 ]; then
         # so without it the terminal only ever printed a loader error. V probes
         # `ldd --version` to select its musl builtins; keep that tiny helper too,
         # otherwise ordinary debug builds incorrectly emit glibc backtrace calls.
+        # The utilities receipt follows these files from the same sysroot.
         for zsh_path in bin/zsh bin/zsh-* etc/zsh usr/lib/zsh usr/share/zsh \
             usr/lib/libcap.so.2 usr/lib/libcap.so.2.* \
             usr/bin/ldd \
-            root/.zshrc root/.oh-my-zsh; do
+            root/.zshrc root/.oh-my-zsh "$ALPINE_UTILITIES_RECEIPT"; do
             for zsh_source in "$SYSROOT"/$zsh_path; do
                 [ -e "$zsh_source" ] || continue
                 zsh_relative="${zsh_source#"$SYSROOT/"}"
@@ -1908,9 +1918,21 @@ for app_name in vinix-files vinix-calculator vinix-terminal vinix-settings \
     ln -sf vinix-desktop "$STAGING/usr/bin/$app_name"
 done
 
+"$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/build-support/witty" \
+    aarch64 "$LLVM_BIN/clang" "$SYSROOT" "$GCCLIB" \
+    "${VINIX_WITTY_CACHE:-$APP_CACHE_DIR/witty}" "$STAGING"
+
 "$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/build-support/fusecode" \
     aarch64 "$V" "$LLVM_BIN/clang" "$SYSROOT" "$UI2_SOURCE" \
     "${VINIX_FUSECODE_CACHE:-$APP_CACHE_DIR/fusecode}" "$STAGING"
+
+vox_requirement=optional
+if [ "${VINIX_REQUIRE_VOX:-0}" = 1 ] ||
+   { [ "$COMPACT_INITRAMFS" -eq 1 ] && [ -d "${VINIX_VOX_SOURCE:-$HOME/code/vox}" ]; }; then
+    vox_requirement=required
+fi
+"$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/build-support/vox/stage.v" \
+    aarch64 "$STAGING" "$vox_requirement"
 
 VINIX_UI2_SOURCE="$UI2_SOURCE" "$SCRIPT_DIR/build-support/run-v-tool.sh" \
     "$SCRIPT_DIR/desktop/tools/build-airdrop.v" arm64 "$STAGING/usr/bin/vinix-airdrop" \
@@ -2031,6 +2053,10 @@ CONTENT_KEY_INPUTS=(
     "$MESA_DESKTOP_CONTENT"
     "$BUILD_DIR/wifi-ctl"
     "$STAGING/usr/bin/vinix-airdrop"
+    "$STAGING/usr/bin/witty"
+    "$STAGING/usr/share/witty"
+    "$STAGING/usr/share/terminfo/w/witty"
+    "$STAGING/usr/share/terminfo/x/xterm-witty"
     "$BUILD_DIR/wallpapers"
     "$SCRIPT_DIR/desktop"
     "$SCRIPT_DIR/build-support/security-tools"
@@ -2149,6 +2175,9 @@ fi
 if [ -x "$STAGING/usr/bin/fusecode" ]; then
     CONTENT_KEY_INPUTS+=("$STAGING/usr/bin/fusecode" "$STAGING/usr/libexec/vinix-fusecode/fusecode" \
         "$STAGING/usr/libexec/vinix-fusecode/build-key" "$STAGING/usr/bin/assets/fusecode.png")
+fi
+if [ -x "$STAGING/usr/bin/vox" ]; then
+    CONTENT_KEY_INPUTS+=("$STAGING/usr/bin/vox" "$STAGING/usr/libexec/vinix-vox")
 fi
 "$SCRIPT_DIR/build-support/content-key" \
     "${CONTENT_KEY_INPUTS[@]}" > "$CONTENT_KEY_EXPECTED"
