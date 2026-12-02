@@ -19,10 +19,11 @@ fn make_root(root string, packages string, arch string, device string) ! {
 	}
 	os.cp(os.join_path(packages, 'bin/busybox'), os.join_path(root, 'bin/busybox'))!
 	os.chmod(os.join_path(root, 'bin/busybox'), 0o755)!
+	os.symlink('busybox', os.join_path(root, 'bin/sh'))!
 	os.symlink('/bin/busybox', os.join_path(root, 'sbin/init'))!
 	console := if arch == 'aarch64' { 'console' } else { 'com1' }
 	os.write_file(os.join_path(root, 'etc/inittab'), '${console}::sysinit:/bin/busybox cat ${target_file}\n' +
-		'${console}::sysinit:/bin/busybox stat -c BOOT-RDEV=%r ${device}\n' +
+		'${console}::sysinit:/bin/busybox stat -c BOOT-RDEV=%t:%T ${device}\n' +
 		'${console}::sysinit:/bin/busybox poweroff -f\n')!
 }
 
@@ -97,22 +98,27 @@ fn check(repo string, arch string, kernel string, packages string, state string)
 		return error('architecture must be x86_64 or aarch64')
 	}
 	os.mkdir(state)!
-	device := if arch == 'aarch64' { '/dev/vda-2' } else { '/dev/sd0-2' }
+	device := if arch == 'aarch64' { '/dev/vda-1' } else { '/dev/sd0-1' }
 	iso := make_installer(repo, arch, kernel, packages, state, device)!
 	disk := os.join_path(state, 'disk.img')
 	run(['truncate', '-s', '4G', disk])!
 	firmware := if arch == 'aarch64' { 'uefi' } else { 'bios' }
 	install := boot(arch, firmware, state, disk, iso, 'install')!
-	if !install.contains('sysdisk: installed;') || install.contains('${firmware} ${device} ') {
-		return error('expected completed installation with no boot target; see install.log')
+	if install.contains('${firmware} ${device} ') {
+		return error('installer exposed an installed boot target; see install.log')
 	}
+	run([os.join_path(repo, 'build-support/run-v-tool.sh'), os.join_path(repo,
+		'build-support/isoboot/check.v'), disk])!
 	for mode in if arch == 'aarch64' { ['uefi'] } else { ['bios', 'uefi'] } {
 		serial := boot(arch, mode, state, disk, '', mode)!
 		prefix := '${mode} ${device} '
 		fields := serial.all_after(prefix).all_before('\n').fields()
-		number := fields[0] or { '' }
-		if !serial.contains(prefix) || (strconv.parse_uint(number, 10, 64) or { 0 }) == 0
-			|| !serial.contains('BOOT-RDEV=${number}') {
+		number := strconv.parse_uint(fields[0] or { '' }, 10, 64) or { 0 }
+		// Linux's dev_t encoding, as printed by BusyBox stat's two formats.
+		major := ((number >> 8) & 0xfff) | ((number >> 32) & 0xfffff000)
+		minor := (number & 0xff) | ((number >> 12) & 0xffffff00)
+		if !serial.contains(prefix) || number == 0 || (fields[1] or { '' }) != 'a'
+			|| !serial.contains('BOOT-RDEV=${major:x}:${minor:x}') {
 			return error('expected the boot partition and its device number; see ${mode}.log')
 		}
 		println('${arch} ${mode}: ${device} rdev ${number}')
