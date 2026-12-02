@@ -5,6 +5,7 @@ import crypto.rand
 import crypto.sha256
 import json2
 import os
+import tarstream
 import tools.packages.pkgcore
 
 const github_asset_limit = u64(2) * 1024 * 1024 * 1024
@@ -183,6 +184,31 @@ fn check_ports_inputs(directory string, manifest string, arch string, commit str
 	checksum := pkgcore.read_metadata(os.join_path(directory, bundle + '.sha256'))!
 	if checksum != '${entries[bundle]}  ${bundle}\n' {
 		return error('ports input X11 bundle checksum differs from the manifest')
+	}
+	check_desktop_initramfs(os.join_path(directory, 'initramfs.tar'))!
+}
+
+fn check_desktop_initramfs(archive string) ! {
+	mut file := os.open(archive)!
+	defer { file.close() }
+	mut reader := tarstream.from_descriptor(file.fd)!
+	defer { reader.close() }
+	for {
+		member := reader.next() or {
+			if err is tarstream.End { return }
+			return err
+		}
+		path := member.name.trim_string_left('./').trim_right('/')
+		if path == 'var/lib/vinix/repository' || path.starts_with('var/lib/vinix/repository/')
+			|| path.ends_with('.pkg.tar.zst') || path.ends_with('.pkg.tar.xz')
+			|| path.ends_with('.pkg.tar.gz') || path.ends_with('.apk') {
+			return error('default ISO contains an offline package archive or repository: ${path}')
+		}
+		if path == 'usr/bin/gcc' || path.starts_with('usr/libexec/gcc/')
+			|| path.starts_with('var/lib/vpac/local/gcc-') && !path.starts_with('var/lib/vpac/local/gcc-libs-')
+			|| path.starts_with('var/lib/vpac/local/build-base-') {
+			return error('default ISO contains GCC: ${path}')
+		}
 	}
 }
 

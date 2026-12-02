@@ -1224,12 +1224,14 @@ procedure, expected log lines, and failure diagnosis.
 
 ### Release images
 
-`./scripts/deploy-iso.sh` builds both desktop ISOs using the kernel from a clean
-checkout and prepared inputs from the signed Vinix ports repository. Assemble the
-inputs with `tools/release-inputs.py` in the `vinix-ports` checkout. Each
-architecture supplies an initramfs, X11 sidecar, source and release metadata, and
-checksums. Put the `amd64/` and `arm64/` directories in
+`./scripts/deploy-iso.sh` builds both desktop ISOs using prepared inputs from the
+signed Vinix ports repository. Assemble the inputs with `tools/release-inputs.v`
+in the `vinix-ports` checkout. Each architecture supplies an initramfs containing
+the installed `vinix-kernel` and `limine` packages, the X11 sidecar, and release
+metadata and checksums. Put the `amd64/` and `arm64/` directories in
 `build-release/ports-inputs/` or select their parent with `--ports-inputs=DIR`.
+The default images fetch packages from the signed HTTPS feed. Install
+`build-base` after boot to get GCC.
 
 The driver boots each image to the desktop in QEMU and uses VirtualBox when it
 can run that architecture. It publishes the images and sidecars with checksums
@@ -1246,8 +1248,11 @@ release. GitHub must already have the selected commit before publication.
 To retain a published optional iOS runtime while rebuilding both desktop images,
 set `VINIX_IOS_RELEASE_RUNTIME` to its local executable,
 `VINIX_IOS_RELEASE_RUNTIME_SHA256` to its published checksum, and
-`VINIX_IOS_RELEASE_RUNTIME_ORIGIN` to its release download URL. Deployment verifies
-the checksum and static ARM64 ELF headers and records the origin in the notes.
+`VINIX_IOS_RELEASE_RUNTIME_ORIGIN` to its release download URL. The driver
+verifies the checksum and static ARM64 ELF headers and records the origin.
+To compile a
+fresh runtime, pass a separate AArch64 `build-base` SDK via
+`VINIX_ARM64_IOS_SDK` or prepare it at `arm64/ios-sdk` under the ports inputs.
 
 When a build selects package configuration, repository or application inputs,
 `deploy-iso.sh` records the preflight selection before building and checks the

@@ -32,14 +32,15 @@
 #   --yes              publish without asking
 #   --repo=OWNER/NAME  GitHub.com repository (default: the repository gh discovers)
 #
-# The images use the kernel from a clean checkout of REF in build-release/work/src
-# and prepared initramfs and X11 artifacts from the signed Vinix ports feed.
+# The images take the kernel, bootloader, initramfs and X11 artifacts from
+# prepared roots installed from the signed Vinix ports feed.
 # The inputs bind each architecture to the selected source and release tag.
-# Set V to pick the compiler for the kernel and release tools.
+# Set V to pick the compiler for the release tools.
 # Only one release may use a checkout's build-release workspace at a time.
 # VINIX_IOS_RELEASE_RUNTIME may retain a previously published optional runtime.
-# Set VINIX_IOS_RELEASE_RUNTIME_SHA256 and VINIX_IOS_RELEASE_RUNTIME_ORIGIN too;
-# its static ARM64 ELF and checksum are verified and its origin is recorded.
+# Set VINIX_IOS_RELEASE_RUNTIME_SHA256 and VINIX_IOS_RELEASE_RUNTIME_ORIGIN to
+# verify the static ELF and record its origin. Set VINIX_ARM64_IOS_SDK when
+# compiling a fresh iOS runtime.
 #
 # Outputs, in build-release/TAG:
 #
@@ -247,7 +248,7 @@ if [ "$post_build" -eq 1 ]; then
 else
     [ -d "$PORTS_INPUTS" ] ||
         die "prepared Vinix ports inputs are missing at $PORTS_INPUTS (select their directory with --ports-inputs=DIR)"
-    need curl clang ld.lld xorriso rsync mformat mmd mcopy
+    need curl clang ld.lld xorriso tar mformat mmd mcopy
     COMMIT="$(git rev-parse --verify "$REF^{commit}")" || die "no such commit: $REF"
     SHORT="$(git rev-parse --short=10 "$COMMIT")"
     if [ "$REF" = HEAD ] && [ -n "$(git status --porcelain --untracked-files=no)" ]; then
@@ -275,8 +276,8 @@ trap cleanup_release EXIT
 
 build_release_assets() {
     if [ -x "$ASSET_WORK/release-assets" ]; then return 0; fi
-    "$V" -backend c -prod -cc cc \
-        -path "@vlib|@vmodules|$SCRIPT_DIR|$SCRIPT_DIR/tools/accounts" \
+    "$V" -backend c -prod -cc cc -d tarstream_fd_only \
+        -path "@vlib|@vmodules|$SCRIPT_DIR|$SCRIPT_DIR/build-support|$SCRIPT_DIR/tools/accounts" \
         -o "$ASSET_WORK/release-assets" "$SCRIPT_DIR/build-support/isoboot/release-assets.v"
 }
 
@@ -749,23 +750,6 @@ else
     git worktree prune
     git worktree add --quiet --detach "$SRC" "$COMMIT"
 fi
-# The kernel's pinned C dependencies. Start from this checkout's copies, if it
-# has them, and let get-deps move them to whatever the release commit pins.
-for dependency in freestnd-c-hdrs cc-runtime c/flanterm c/uacpi uacpi-repository \
-    lwip-repository c/lwip; do
-    if [ -d "$SCRIPT_DIR/kernel/$dependency" ]; then
-        mkdir -p "$SRC/kernel/$dependency"
-        rsync -a --delete "$SCRIPT_DIR/kernel/$dependency/" "$SRC/kernel/$dependency/"
-    fi
-done
-cp -f "$SCRIPT_DIR"/kernel/c/nanoprintf* "$SRC/kernel/c/" 2>/dev/null || true
-(cd "$SRC/kernel" && ./get-deps) > "$WORK/get-deps.log" 2>&1 || {
-    tail -20 "$WORK/get-deps.log" >&2
-    die "fetching the kernel's dependencies failed"
-}
-
-# Release kernels are production builds.
-unset PROD
 export V
 # Each image records the release it is as /etc/vinix-release. At boot it asks
 # vinix-os.org/version for the newest one and, when that is newer, the desktop
@@ -789,15 +773,34 @@ stage_ports_bundle() {
     "$ASSET_WORK/release-assets" check "$OUT" "$ASSET_WORK/$arch-x11.sha256"
 }
 
+stage_packaged_boot() {
+    local arch="$1" dir="$ASSET_WORK/$1-boot" prefix='./usr/lib/vinix/boot'
+    local -a members=("$prefix/vinix" "$prefix/limine/limine-uefi-cd.bin")
+    if [ "$arch" = amd64 ]; then
+        members+=("$prefix/limine/"{BOOTX64.EFI,limine-bios.sys,limine-bios-cd.bin,limine.c,limine-bios-hdd.h})
+    else
+        members+=("$prefix/limine/BOOTAA64.EFI")
+    fi
+    mkdir "$dir"
+    tar -xf "$PORTS_INPUTS/$arch/initramfs.tar" -C "$dir" "${members[@]}" ||
+        die "$arch ports inputs are missing the packaged kernel or Limine files"
+    local file
+    for file in "${members[@]}"; do
+        [ -s "$dir/$file" ] && [ -f "$dir/$file" ] && [ ! -L "$dir/$file" ] ||
+            die "invalid packaged boot file: $arch/${file#./}"
+    done
+    PACKAGED_BOOT="$dir/${prefix#./}"
+}
+
 if [ "$BUILD_AMD64" -eq 1 ]; then
     step "Building the amd64 image"
-    VINIX_AMD64_BUILD_DIR="$SRC/build-amd64-kernel" \
-        "$SRC/scripts/build-amd64.sh" --no-userland --no-iso
-    VINIX_AMD64_KERNEL="$SRC/build-amd64-kernel/bin/vinix" \
+    stage_packaged_boot amd64
+    VINIX_LIMINE_DIR="$PACKAGED_BOOT/limine" \
+    VINIX_AMD64_KERNEL="$PACKAGED_BOOT/vinix" \
     VINIX_AMD64_INITRAMFS="$PORTS_INPUTS/amd64/initramfs.tar" \
     VINIX_AMD64_ISO="$OUT/vinix-amd64.iso" \
     VINIX_AMD64_ISO_BUILD_DIR="$WORK/amd64-iso" \
-        "$SRC/build-support/build-amd64-iso.sh"
+        "$SCRIPT_DIR/build-support/build-amd64-iso.sh"
     stage_ports_bundle amd64
     [ -f "$OUT/vinix-amd64.iso" ] || die "the amd64 build made no ISO"
     [ -s "$OUT/vinix-x11-amd64.tar.gz.sha256" ] || die "the amd64 build made no X11 bundle"
@@ -810,18 +813,8 @@ fi
 if [ "$BUILD_ARM64" -eq 1 ]; then
     step "Building the arm64 image"
     ARM64_INITRAMFS="$PORTS_INPUTS/arm64/initramfs.tar"
-    # Kernel generators find the tests and build support beside the build directory.
-    VINIX_AARCH64_BUILD_DIR="$SRC/build-arm64-kernel" \
-        "$SRC/scripts/build-aarch64.sh" --no-userland --no-iso
+    stage_packaged_boot arm64
     stage_ports_bundle arm64
-    if [ -z "${VINIX_IOS_RELEASE_RUNTIME:-}" ]; then
-        ARM64_IOS_SDK="$ASSET_WORK/ios-sdk"
-        mkdir "$ARM64_IOS_SDK"
-        tar -xf "$ARM64_INITRAMFS" -C "$ARM64_IOS_SDK" \
-            ./usr/include ./usr/lib/gcc/aarch64-linux-musl \
-            ./usr/lib/libc.a ./usr/lib/libm.a \
-            ./usr/lib/crt1.o ./usr/lib/crti.o ./usr/lib/crtn.o
-    fi
     [ -s "$OUT/vinix-x11-arm64.tar.gz.sha256" ] || die "the arm64 build made no X11 bundle"
     BUNDLES+=("$OUT/vinix-x11-arm64.tar.gz" "$OUT/vinix-x11-arm64.tar.gz.sha256")
 
@@ -834,6 +827,9 @@ if [ "$BUILD_ARM64" -eq 1 ]; then
         "$SRC/build-support/run-v-tool.sh" "$SRC/build-support/ios/stage-release-runtime.v" \
             "$VINIX_IOS_RELEASE_RUNTIME" "$IOS_RUNTIME" "$VINIX_IOS_RELEASE_RUNTIME_SHA256"
     else
+        ARM64_IOS_SDK="${VINIX_ARM64_IOS_SDK:-$PORTS_INPUTS/arm64/ios-sdk}"
+        [ -f "$ARM64_IOS_SDK/usr/lib/libc.a" ] ||
+            die "building the iOS sidecar requires a separate arm64 SDK at $ARM64_IOS_SDK"
         VINIX_IOS_BUILD_DIR="$WORK/ios" \
         VINIX_AARCH64_SYSROOT="$ARM64_IOS_SDK" \
             "$SRC/scripts/build-ios-aarch64.sh" --runner-only
@@ -849,11 +845,12 @@ if [ "$BUILD_ARM64" -eq 1 ]; then
     BUNDLES+=("$IOS_RUNTIME" "$IOS_RUNTIME.sha256")
 
     rm -f "$OUT/vinix-arm64.iso"
-    VINIX_AARCH64_KERNEL="$SRC/build-arm64-kernel/bin/vinix" \
+    VINIX_LIMINE_DIR="$PACKAGED_BOOT/limine" \
+    VINIX_AARCH64_KERNEL="$PACKAGED_BOOT/vinix" \
     VINIX_AARCH64_INITRAMFS="$ARM64_INITRAMFS" \
     VINIX_AARCH64_ISO="$OUT/vinix-arm64.iso" \
     VINIX_AARCH64_ISO_BUILD_DIR="$WORK/arm64-iso" \
-        "$SRC/build-support/build-aarch64-iso.sh"
+        "$SCRIPT_DIR/build-support/build-aarch64-iso.sh"
     IMAGES+=("$OUT/vinix-arm64.iso")
 fi
 

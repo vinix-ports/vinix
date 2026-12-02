@@ -159,6 +159,16 @@ fn prepare_ports_inputs(directory string, initramfs string, tag string, commit s
 		input := directory + '/' + arch
 		os.mkdir_all(input)!
 		os.cp(initramfs, input + '/initramfs.tar')!
+		if arch == 'amd64' && scenario in ['embedded-gcc', 'offline-archive'] {
+			bad_path := if scenario == 'embedded-gcc' { 'usr/bin/gcc' } else { 'var/cache/vpac/pkg/mock.pkg.tar.zst' }
+			path := os.join_path(input, 'fixture', bad_path)
+			os.mkdir_all(os.dir(path))!
+			os.write_file(path, 'unexpected default ISO payload\n')!
+			code, output := command(os.find_abs_path_of_executable('tar')!,
+				['-C', input + '/fixture', '-rf', input + '/initramfs.tar', './' + bad_path],
+				input, os.environ())
+			if code != 0 { return error(output) }
+		}
 		bundle := 'vinix-x11-${arch}.tar.gz'
 		path := input + '/' + bundle
 		os.write_file(path, 'fixture bundle\n')!
@@ -589,18 +599,15 @@ fn run_stub(name string) !int {
 	scenario := os.getenv('VINIX_ASSET_TEST_CASE')
 	match name {
 		'xorriso' { return extract_iso(out, scenario) }
-		'get-deps' {
-			if scenario == 'workspace-lock' { reject_workspace_contender(out, 'build')! }
-		}
-		'build-amd64.sh', 'build-aarch64.sh' {
-			if os.args[1..] != ['--no-userland', '--no-iso'] {
-				return error('release requested more than a kernel build')
-			}
+		'get-deps', 'build-amd64.sh', 'build-aarch64.sh' {
+			return error('release tried to rebuild the packaged kernel')
 		}
 		'build-amd64-iso.sh' {
 			if !os.is_file(os.getenv('VINIX_AMD64_INITRAMFS')) {
 				return error('missing prepared amd64 initramfs')
 			}
+			check_fixture_boot_inputs('VINIX_AMD64_KERNEL', 'BOOTX64.EFI')!
+			if scenario == 'workspace-lock' { reject_workspace_contender(out, 'build')! }
 			os.cp(os.getenv('VINIX_ASSET_TEST_AMD64_ISO'), os.getenv('VINIX_AMD64_ISO'))!
 		}
 		'build-ios-aarch64.sh' { fixture_runtime()! }
@@ -608,6 +615,7 @@ fn run_stub(name string) !int {
 			if !os.is_file(os.getenv('VINIX_AARCH64_INITRAMFS')) {
 				return error('missing prepared arm64 initramfs')
 			}
+			check_fixture_boot_inputs('VINIX_AARCH64_KERNEL', 'BOOTAA64.EFI')!
 			os.cp(os.getenv('VINIX_ASSET_TEST_ARM64_ISO'), os.getenv('VINIX_AARCH64_ISO'))!
 		}
 		'test-iso.sh' {
@@ -685,6 +693,14 @@ fn run_stub(name string) !int {
 	return 0
 }
 
+fn check_fixture_boot_inputs(kernel_variable string, loader string) ! {
+	kernel := os.getenv(kernel_variable)
+	limine := os.getenv('VINIX_LIMINE_DIR')
+	if os.read_file(kernel)! != 'vinix\n' || os.read_file(os.join_path(limine, loader))! != loader + '\n' {
+		return error('ISO assembler did not receive the packaged boot files')
+	}
+}
+
 fn prepare_driver(repository string, root string) ! {
 	for directory in ['scripts', 'build-support/isoboot', 'kernel', 'fake-bin',
 		'fixture-sdk/usr/include', 'fixture-sdk/usr/lib/gcc/aarch64-linux-musl'] {
@@ -697,6 +713,13 @@ fn prepare_driver(repository string, root string) ! {
 	}
 	for name in ['libc.a', 'libm.a', 'crt1.o', 'crti.o', 'crtn.o'] {
 		os.write_file(root + '/fixture-sdk/usr/lib/' + name, 'fixture SDK\n')!
+	}
+	boot := root + '/fixture-sdk/usr/lib/vinix/boot'
+	os.mkdir_all(boot + '/limine')!
+	os.write_file(boot + '/vinix', 'vinix\n')!
+	for name in ['BOOTX64.EFI', 'BOOTAA64.EFI', 'limine-uefi-cd.bin', 'limine-bios.sys',
+		'limine-bios-cd.bin', 'limine.c', 'limine-bios-hdd.h'] {
+		os.write_file(boot + '/limine/' + name, name + '\n')!
 	}
 	tar_code, tar_log := command(os.find_abs_path_of_executable('tar')!,
 		['-C', root + '/fixture-sdk', '-cf', root + '/fixture-initramfs.tar', '.'], root, os.environ())
@@ -1578,6 +1601,7 @@ fn run() ! {
 	base['VINIX_ASSET_TEST_ROOT'] = root
 	base['VINIX_ASSET_TEST_AMD64_ISO'] = am + '/image.iso'
 	base['VINIX_ASSET_TEST_ARM64_ISO'] = arm + '/image.iso'
+	base['VINIX_ARM64_IOS_SDK'] = root + '/fixture-sdk'
 	commit_code, commit_output := command(os.find_abs_path_of_executable('git')!, ['rev-parse', 'HEAD'],
 		root, base)
 	if commit_code != 0 { return error('cannot resolve fixture commit: ' + commit_output) }
@@ -1597,11 +1621,14 @@ fn run() ! {
 	scenarios << ['draft-only', 'tag-mismatch', 'tag-existing', 'tag-auto', 'tag-moved', 'tag-raced',
 		'tag-raced-match', 'tag-create-failed', 'tag-read-failed', 'workspace-lock',
 		'public-iso-during-receipt', 'public-iso-during-boot', 'legacy', 'packages', 'output-change-during-upload',
-		'bad-build-sidecar', 'boot-copy-changed', 'x11-after-boot', 'ios-pair-after-boot',
+		'bad-build-sidecar', 'embedded-gcc', 'offline-archive', 'boot-copy-changed', 'x11-after-boot', 'ios-pair-after-boot',
 		'receipt-after-boot', 'sidecar-at-handoff', 'manifest-at-handoff', 'build-only',
 		'publish-no-test', 'packages-no-test', 'prepared', 'prepared-recovery']
 	if notes_only { scenarios = ['legacy', 'packages', 'packages-no-test', 'receipt-after-boot'] }
-	if ports_only { scenarios = ['legacy', 'build-only', 'bad-build-sidecar', ...size_refusals, 'workspace-lock'] }
+	if ports_only {
+		scenarios = ['legacy', 'build-only', 'bad-build-sidecar', 'embedded-gcc', 'offline-archive',
+			...size_refusals, 'workspace-lock']
+	}
 	for index, scenario in scenarios {
 		with_packages := scenario in ['packages', 'receipt-after-boot', 'output-change-during-upload',
 			'public-iso-during-boot', 'public-iso-during-receipt', 'packages-no-test', 'prepared']!
@@ -1788,6 +1815,8 @@ fn run() ! {
 		} else {
 			diagnostic := match scenario {
 				'bad-build-sidecar' { 'ports input X11 bundle checksum differs from the manifest' }
+				'embedded-gcc' { 'default ISO contains GCC' }
+				'offline-archive' { 'default ISO contains an offline package archive or repository' }
 				'manifest-at-handoff' { 'SHA256SUMS changed after verification' }
 				'tag-mismatch', 'tag-moved', 'tag-raced', 'tag-moved-during-upload' { 'points to ${other_commit}, expected ${commit}' }
 				'tag-read-failed' { 'cannot read GitHub tag: fixture GitHub tag lookup failed' }
@@ -1814,7 +1843,8 @@ fn run() ! {
 					return error('refused upload modified another draft: ' + scenario)
 				}
 			}
-			early := scenario in ['tag-mismatch', 'tag-read-failed', 'bad-build-sidecar']!
+			early := scenario in ['tag-mismatch', 'tag-read-failed', 'bad-build-sidecar', 'embedded-gcc',
+				'offline-archive']!
 			if early && os.exists(out) { return error('release preflight wrote output') }
 			if os.exists(out + '/fixture-boot') != !early {
 				return error('unexpected boot test handoff: ' + scenario)

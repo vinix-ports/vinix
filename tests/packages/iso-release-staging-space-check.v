@@ -85,8 +85,8 @@ fn run() ! {
 	os.cp(os.join_path(repository, 'build-support', 'isoboot', 'release-assets.v'), os.join_path(source, 'release-assets.v'))!
 	os.write_file(os.join_path(source, 'statvfs.v'), shim)!
 	helper := os.join_path(state, 'release-assets')
-	mut flags := ['-backend', 'c', '-cc', 'cc', '-nocache', '-path',
-		'@vlib|@vmodules|${repository}|${repository}/tools/accounts']
+	mut flags := ['-backend', 'c', '-cc', 'cc', '-nocache', '-d', 'tarstream_fd_only', '-path',
+		'@vlib|@vmodules|${repository}|${repository}/build-support|${repository}/tools/accounts']
 	mut cflags := '-include "${header}"'
 	if os.args.len == 4 {
 		cflags += ' -O1 -fsanitize=address,undefined -fno-omit-frame-pointer'
