@@ -1,6 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 module hosttest
 
+fn test_exported_function_name_can_be_parenthesized() {
+	result, name, parameters := module_signature('i32 (backtrace)(void** buffer, i32 size)') or { panic(err) }
+	assert result == 'i32'
+	assert name == 'backtrace'
+	assert parameters == 'void** buffer, i32 size'
+}
+
 import os
 
 fn test_module_scalar_unicode_and_typedef_boundaries() {

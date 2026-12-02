@@ -232,10 +232,19 @@ fn module_signature(prototype string) !(string, string, string) {
 	runes := prototype.runes()
 	for index, ch in runes {
 		if index == 0 || ch != ` ` { continue }
-		mut end := index + 1
+		start := index + 1
+		parenthesized := start < runes.len && runes[start] == `(`
+		name_start := if parenthesized { start + 1 } else { start }
+		mut end := name_start
 		for end < runes.len && module_word(runes[end]) { end++ }
-		if end > index + 1 && end < runes.len && runes[end] == `(` {
-			return runes[..index].string(), runes[index + 1..end].string(), runes[end + 1..runes.len - 1].string()
+		if end == name_start || end == runes.len { continue }
+		name_end := end
+		if parenthesized {
+			if runes[end] != `)` { continue }
+			end++
+		}
+		if end < runes.len - 1 && runes[end] == `(` {
+			return runes[..index].string(), runes[name_start..name_end].string(), runes[end + 1..runes.len - 1].string()
 		}
 	}
 	return error('Unsupported exported declaration: ' + prototype)
