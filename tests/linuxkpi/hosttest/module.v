@@ -156,7 +156,7 @@ fn generate_module_with_runners(source string, output string, arch string, defin
 		text = module_replace(text, symbol, name + '_' + symbol, false)
 	}
 	if imported_abiargs { text = module_replace(text, 'abiargs__', name + '__abiargs__', true) }
-	if text.split('\n').any(it.contains('visibility("default"))) ') && it.all_after('visibility("default"))) ').contains(' backtrace(') && !it.all_after('visibility("default"))) ').all_before(' backtrace(').contains(';')) {
+	if module_prototypes(text).any(it.contains(' backtrace(') || it.contains(' (backtrace)(')) {
 		text = '#define __V_HAVE_EXECINFO_H 1\n' + text
 	}
 	module_write(output, text)!
