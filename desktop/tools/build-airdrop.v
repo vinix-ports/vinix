@@ -81,6 +81,10 @@ fn build() ! {
 		generated := work + '/airdrop.c'
 		flags << ['-os', 'linux', '-arch', arch, '-o', generated]
 		mut runtime := [vroot + '/vlib/os/execute_capture_nix.c']
+		spawn_runtime := vroot + '/vlib/os/posix_spawn_nix.c'
+		if os.is_file(spawn_runtime) {
+			runtime << spawn_runtime
+		}
 		if guest_test {
 			run(compiler, [...flags, '-stats', source + '/transfer_test.v'])!
 		} else {

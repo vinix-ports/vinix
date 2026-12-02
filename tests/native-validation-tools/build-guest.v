@@ -48,11 +48,16 @@ fn build_guest(argv []string) ! {
 	} else {
 		'VINIX_AMD64_SYSROOT'
 	}) or { default_sysroot }))
-	gcc_root := sysroot + '/usr/lib/gcc/' + arch + '-alpine-linux-musl'
+	native_gcc := sysroot + '/usr/lib/gcc/' + arch + '-linux-musl'
+	gcc_root := if os.is_dir(native_gcc) {
+		native_gcc
+	} else {
+		sysroot + '/usr/lib/gcc/' + arch + '-alpine-linux-musl'
+	}
 	mut versions := os.ls(gcc_root)!
 	versions = versions.filter(os.is_file(gcc_root + '/' + it + '/libgcc.a'))
 	versions.sort()
-	if versions.len == 0 { return error('Alpine GCC runtime missing: ' + gcc_root) }
+	if versions.len == 0 { return error('GCC runtime missing: ' + gcc_root) }
 	gcc := gcc_root + '/' + versions.last()
 	cc := args.value('--cc', os.getenv_opt('VINIX_VALIDATION_CLANG') or {
 		if os.is_executable('/opt/homebrew/opt/llvm/bin/clang') {
@@ -64,8 +69,10 @@ fn build_guest(argv []string) ! {
 	v := args.value('--v', @VEXE)
 	vroot := os.dir(os.real_path(v))
 	mut runtime_sources := []string{}
-	process_runtime := vroot + '/vlib/os/execute_capture_nix.c'
-	if os.is_file(process_runtime) { runtime_sources << process_runtime }
+	for name in ['execute_capture_nix.c', 'posix_spawn_nix.c'] {
+		process_runtime := vroot + '/vlib/os/' + name
+		if os.is_file(process_runtime) { runtime_sources << process_runtime }
+	}
 	static_link := '--static' in args.options
 	guest_source := os.abs_path(args.value('--source', root + '/tests/native-validation-tools/guest.v'))
 	defines := args.options['--define']
@@ -113,7 +120,9 @@ fn build_guest(argv []string) ! {
 			root + '/tools/sourcecommand', '-D_GNU_SOURCE', '-O2', '-fno-stack-protector', '-w',
 			'-no-pie']
 		for directory in include_dirs { flags << ['-I', directory] }
-		if arch == 'aarch64' { flags << ['-isystem', root + '/build-support/aarch64-cc-shim'] }
+		if arch == 'aarch64' {
+			flags << ['-isystem', root + '/build-support/aarch64-cc-shim', '-Wl,-z,max-page-size=16384']
+		}
 		if static_link {
 			flags << '-static'
 		} else {

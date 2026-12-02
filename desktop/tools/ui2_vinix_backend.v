@@ -1129,10 +1129,6 @@ pub fn consume_text_key() {
 	consume_key()
 }
 
-pub fn safe_area_top() f64 {
-	return 0
-}
-
 pub fn start_barcode_scan() {
 	vinix_fire('scan_error:barcode scanner unavailable')
 }
