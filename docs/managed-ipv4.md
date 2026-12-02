@@ -1,4 +1,4 @@
-# Managed IPv4 boot profiles and live gateway
+# Managed IPv4 boot profiles and live changes
 
 Vinix uses DHCP for the active external interface by default. A boot entry can
 instead set one static address, its connected subnet, and one on-link default
@@ -69,6 +69,70 @@ managed separately. The saved boot profile is used again after a reboot or
 when the driver attaches another adapter. DHCP connections use the gateway
 from their lease.
 
+## Change the live static profile
+
+Review the address, prefix, and gateway together when changing the subnet
+or address of the attached static `eth0` interface. Use the local console
+or out-of-band management. Changing the active address can close
+existing connections, including SSH. Confirm the new address is reserved
+and keep the current profile from the review for recovery.
+
+```sh
+vinix-admin network ipv4-profile
+vinix-admin network ipv4-profile-review 192.0.2.43/25,192.0.2.1
+vinix-admin network ipv4-profile-apply FINGERPRINT 192.0.2.43/25,192.0.2.1
+```
+
+Status and review are available to local accounts in the initial network
+namespace. Apply uses the authenticated administrator action and records
+the caller and outcome. The kernel independently requires root in the
+initial user and network namespaces with `CAP_NET_ADMIN`. The review
+binds the complete proposed profile to the current boot, adapter, and
+live revision. Both live commands advance the same revision, so a gateway
+change also invalidates an outstanding profile review.
+
+The kernel validates the complete address, contiguous mask and on-link
+gateway before changing them together under the network lock. It clears
+queued IPv4 neighbor traffic from the earlier configuration when the
+address or mask changes. The saved boot configuration, IPv6 and DNS stay
+independent. If the new profile is unreachable, recover from the console
+by reviewing and applying the known working profile or rebooting. A reboot
+or replacement attachment uses the saved boot profile.
+
+## Try a live profile with automatic recovery
+
+Record the fingerprint from a fresh profile review and choose a window
+from 5 through 120 seconds. Start the trial through the administrator prompt.
+The watchdog starts on the managed machine before applying the change, so
+it can restore the previous profile even if the initiating SSH connection
+closes. Save the review fingerprint before starting the trial.
+
+```sh
+vinix-admin network ipv4-profile-review 192.0.2.43/25,192.0.2.1
+vinix-admin network ipv4-profile-trial FINGERPRINT 192.0.2.43/25,192.0.2.1 90
+```
+
+Reconnect at the candidate address and check that the management path works.
+Confirm with a freshly authorized administrator request before the deadline.
+
+```sh
+vinix-admin network ipv4-profile-confirm FINGERPRINT
+```
+
+Only one trial can run at a time. If confirmation never arrives, the
+watchdog restores the previous address, prefix and gateway together. It
+checks the exact applied revision before restoring. A later profile or
+gateway change supersedes the trial and is preserved. The authentication
+log records the initiating and confirming administrator commands. System
+diagnostics records an `ipv4-trial` supervisor exit. The wait status identifies
+confirmation (exit 0), restoration (1), supersession (2) or restoration
+failure (3).
+
+Confirmation keeps the profile active for the current attachment. If the
+watchdog process is killed, use the local console or reboot into the saved
+boot profile. Confirmed and unconfirmed trials use the same attached static
+`eth0` scope as regular live profile changes.
+
 ## Qualification
 
 ```sh
@@ -77,6 +141,7 @@ v -path '@vlib|@vmodules|tests/hardware-platform' run tests/ipv4-profile/run.v \
     --arch aarch64 --kernel /path/to/vinix --state-dir /path/to/empty-state
 v -path '@vlib|@vmodules|.|tests/hardware-platform' run tests/accounts/run.v \
     --arch aarch64 --kernel /path/to/vinix --scenario managed-gateway \
+    --scenario managed-ipv4-profile --scenario managed-ipv4-trial \
     --state-dir /path/to/new-state
 ```
 
@@ -122,3 +187,71 @@ The source patch, kernels, build logs and guest workspaces are at
 Its SHA-256 is `a528fd47351758e9759db71801985fe6c01b24b8cf96f96aba946ce35ede5309`.
 The decoded archive matched every path, type, mode, file and link target in
 the retained workspace.
+
+### Live static profile qualification
+
+The scoped `e4fb8cbfc` change on `015db9b2e` passed the authenticated
+`managed-ipv4-profile` scenario on AArch64 HVF and x86-64 TCG. The guests
+changed `10.0.2.6/28,10.0.2.3` to `10.0.2.22/29,10.0.2.18` and restored
+the original settings through a fresh review. A UDP socket bound to each
+assigned address completed a TFTP transfer. The tests checked kernel
+refusal of a malformed mask, stale and cross-command snapshots, ordinary
+and isolated callers, and audit attribution through the account daemon.
+IPv6 link-local addresses and the static resolver file were preserved.
+
+The independent static boot cases used rtnetlink to verify the new and
+restored address, connected route and default gateway. DHCP and malformed
+boot profiles refused live updates. The gateway and administrative guest
+regressions and all six native test files passed. Physical networking
+qualification remains open.
+
+The source patch, production kernels, build logs and guest workspaces
+are in
+`~/.local/state/vinix/section18-live-ipv4-profile.JQ04oq/live-ipv4-profile.tar.zst`.
+The boot-profile cases retained serial logs with `--failures-only`.
+Archive SHA-256
+`88bf10290297193ae254e4a04b2b40f77b4590e6c35aa2fb220328bfddf07a60`.
+The decoded archive matched the retained paths, bytes, modes, types and
+link targets.
+
+### Live static IPv4 trial qualification
+
+The scoped `b23c79eac` change on `169976c93` passed the
+`managed-ipv4-trial` scenario on AArch64 HVF and x86-64 TCG using the
+same pinned kernels as the earlier live static profile test. A candidate
+with an unreachable gateway lost TFTP connectivity. After five seconds
+without confirmation, the detached watchdog restored the previous address,
+prefix, gateway and TFTP connectivity. A reachable candidate stayed active
+after a separate administrator command confirmed it. A later gateway change
+superseded a third trial and survived expiration.
+
+Both guests rejected overlapping trials, an invalid duration, a wrong or
+stale fingerprint, ordinary account confirmation and replay. The tests
+checked successful and denied auth audit records, unchanged boot options,
+and all three supervisor outcomes in private diagnostics. They used
+guest-local administration and real UDP transfers.
+
+The existing `managed-ipv4-profile` scenario passed on both architectures.
+Five native V test files passed, and the integrated admin dispatch suite
+passed again with the current command table. The native macOS tool built
+and refused the Vinix-only operation.
+
+The retained source patch, ELF digests, runner and guest workspaces are in
+`~/.local/state/vinix/section18-ipv4-trial.O5QqXN/proof`. The final runs
+reused the exact initial guest ELF binaries, rebuilt the guest init fixture
+with the direct authorization probe, and used `--failures-only`. The
+complete retained workspace passed typed inventory read-back. Its adjacent
+`live-ipv4-trial.inventory.json` has SHA-256
+`be2060481145a2e752d115a2150ab518076f69ebb431f08df82db4414d44e5e0`.
+
+### SSH reconnect during a live trial
+
+On AArch64 HVF and x86-64 TCG, host OpenSSH connected to the packaged
+OpenSSH server as an ordinary UID account with administrator rights. The
+initial session closed on address change. A new session with the pinned
+guest host key connected to the candidate address and confirmed the trial.
+During a separate unconfirmed trial, a new session reached the candidate
+address and another regained the prior address after the watchdog restored
+it. Both guests audited two trial starts and one confirmation from UID 1000.
+The run covered QEMU user networking on one physical host. Physical network
+qualification remains open. [Reproduction and retained evidence](../tests/network/ipv4-trial-ssh/README.md#qualification)

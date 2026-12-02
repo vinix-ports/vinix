@@ -53,6 +53,40 @@ fn run(command string, args []string) os.Result {
 	return os.Result{ exit_code: child.code, output: combined }
 }
 
+fn check_live_follow(journal diagnosticlog.Journal, boot_id string, marker string, command string, args []string) ! {
+	mut child := os.new_process(command)
+	defer {
+		if child.is_alive() {
+			child.signal_term()
+			child.wait()
+		}
+		child.close()
+	}
+	child.set_args(args)
+	child.set_redirect_stdio()
+	child.run()
+	wait_for_diagnostics_sleep(mut child)!
+	if args.contains('--kind') {
+		journal.append(diagnosticlog.event(.service_start_failed, marker, 0, 0))!
+		journal.append(diagnosticlog.event(.service_started, 'other-live-component', 1124, 0))!
+	}
+	journal.append(diagnosticlog.event(.service_started, marker, 1123, 0))!
+	mut streamed := ''
+	for _ in 0 .. 250 {
+		if !child.is_alive() { break }
+		streamed += child.stdout_read()
+		if streamed.contains('\n') { break }
+		C.usleep(4_000)
+	}
+	stdout := streamed + child.stdout_slurp()
+	stderr := child.stderr_slurp()
+	child.wait()
+	if !streamed.contains(marker) || child.code != 0 || stderr != '' || stdout.split_into_lines().len != 1
+		|| !stdout.contains('"boot_id":"${boot_id}"') {
+		return error('did not stream exactly one current-boot event before exit: ${stdout}${stderr}')
+	}
+}
+
 fn ordinary(boot_id string) bool {
 	if C.setgid(1000) != 0 || C.setuid(1000) != 0 || C.geteuid() != 1000 {
 		return false
@@ -66,14 +100,38 @@ fn ordinary(boot_id string) bool {
 	if denial.exit_code != 1 || !denial.output.contains('require root') {
 		return false
 	}
+	follow_denial := run(program, ['follow', '1', '--system'])
+	if follow_denial.exit_code != 1 || !follow_denial.output.contains('require root') {
+		return false
+	}
+	filtered_denial := run(program, ['show', '--system', '--kind', 'process_crash', '--component', 'private-service'])
+	if filtered_denial.exit_code != 1 || !filtered_denial.output.contains('require root')
+		|| filtered_denial.output.contains('private-service') {
+		return false
+	}
+	for action in ['show', 'export'] {
+		denied := run(program, [action, '--system', '--current-boot', '--uptime-from-ms', '0'])
+		if denied.exit_code != 1 || !denied.output.contains('require root') || denied.output.contains('"version":') {
+			return false
+		}
+	}
 	os.setenv('HOME', private_home, true)
 	journal := diagnosticlog.session(private_home) or { return false }
-	journal.append(diagnosticlog.event(.service_started, 'private-unit', 1122, 0)) or { return false }
-	show := run(program, ['show', '--current-boot'])
-	exported := run(program, ['export', '--current-boot'])
+	journal.append(diagnosticlog.Event{
+		...diagnosticlog.event(.service_started, 'private-unit', 1122, 0)
+		uptime_ms: 120
+	}) or { return false }
+	window := ['--current-boot', '--uptime-from-ms', '120', '--uptime-to-ms', '120']
+	show := run(program, ['show', '--kind', 'service_started', '--component', 'private-unit', ...window])
+	exported := run(program, ['export', '--kind', 'service_started', ...window])
 	if show.exit_code != 0 || !show.output.contains('private-unit') || exported.exit_code != 0
 		|| !show.output.contains(boot_id) || !exported.output.contains('service_started')
 		|| exported.output.contains('private-unit') || exported.output.contains(boot_id) {
+		return false
+	}
+	check_live_follow(journal, boot_id, 'private-session-live', '/usr/bin/vinix-admin',
+		['diagnostics', 'follow', '2']) or {
+		report(err.msg())
 		return false
 	}
 	if os.exists(app_fixture) {
@@ -124,6 +182,49 @@ fn check_kernel_boot_id(id string) ! {
 	report('HWTEST DIAGNOSTICS BOOT ID ${id}')
 }
 
+fn check_uptime_window(journal diagnosticlog.Journal, boot_id string) ! {
+	for millis in [i64(599_999), 600_000, 600_100, 600_101]! {
+		journal.append(diagnosticlog.Event{
+			...diagnosticlog.event(.service_started, 'private-window', 1914, 0)
+			uptime_ms: millis
+		})!
+	}
+	window := ['--uptime-to-ms', '600100', '--current-boot', '--uptime-from-ms', '600000']
+	show := run(program, ['show', ...window])
+	lines := show.output.split_into_lines()
+	if show.exit_code != 0 || lines.len != 2 || !lines[0].contains('"uptime_ms":600000')
+		|| !lines[1].contains('"uptime_ms":600100') || show.output.count('private-window') != 2
+		|| show.output.count(boot_id) != 2 {
+		return error('uptime bounds lost an endpoint or included a different boot: ${show.output}')
+	}
+	exported := run(program, ['export', ...window])
+	if exported.exit_code != 0 || exported.output.trim_space() != '{"version":1,"events":[{"kind":"service_started","count":2}]}' {
+		return error('uptime window changed the redacted export schema or included extra records: ${exported.output}')
+	}
+	usage := run(program, ['--help'])
+	if usage.exit_code != 0 || !usage.output.contains('--uptime-from-ms MS') || !usage.output.contains('--uptime-to-ms MS') {
+		return error('uptime bounds are missing from diagnostics help')
+	}
+	for args, message in {
+		'show --uptime-from-ms 0': 'require --current-boot'
+		'export --uptime-to-ms 0': 'require --current-boot'
+		'show --current-boot --uptime-from-ms': 'usage:'
+		'follow 1 --current-boot --uptime-to-ms 9': 'usage:'
+		'show --current-boot --uptime-from-ms 0 --uptime-from-ms 0': 'usage:'
+		'export --current-boot --uptime-to-ms 0 --uptime-to-ms 0': 'usage:'
+		'export --current-boot --uptime-from-ms 9 --uptime-to-ms 8': 'in order'
+		'show --current-boot --uptime-to-ms -1': 'decimal milliseconds'
+		'show --current-boot --uptime-to-ms +1': 'decimal milliseconds'
+		'show --current-boot --uptime-to-ms 1.5': 'decimal milliseconds'
+		'show --current-boot --uptime-to-ms 9223372036854775808': 'decimal milliseconds'
+	} {
+		refused := run(program, args.split(' '))
+		if refused.exit_code != 1 || !refused.output.contains(message) || refused.output.contains('"version":') {
+			return error('invalid uptime bounds emitted a report or succeeded: ${args}: ${refused.output}')
+		}
+	}
+}
+
 fn test_guest() ! {
 	boot_id := diagnosticlog.current_boot_id()!
 	check_kernel_boot_id(boot_id)!
@@ -150,8 +251,12 @@ fn test_guest() ! {
 	} else {
 		'00112233-4455-4677-8899-aabbccddeeff'
 	}
-	previous := diagnosticlog.Event{ ...diagnosticlog.event(.process_failed, 'private-previous', 1931, 7), boot_id: other_boot }
-	legacy := diagnosticlog.event(.desktop_timeout, 'private-legacy', 0, 45)
+	previous := diagnosticlog.Event{
+		...diagnosticlog.event(.process_failed, 'private-previous', 1931, 7)
+		boot_id: other_boot
+		uptime_ms: 600_000
+	}
+	legacy := diagnosticlog.Event{ ...diagnosticlog.event(.desktop_timeout, 'private-legacy', 0, 45), uptime_ms: 600_100 }
 	previous_path := '/var/log/vinix-diagnostics/events.previous.jsonl'
 	os.write_file(previous_path, '${diagnosticlog.json_line(previous)}\n${diagnosticlog.json_line(legacy)}\n')!
 	os.chmod(previous_path, 0o600)!
@@ -172,6 +277,38 @@ fn test_guest() ! {
 		|| exported.output.contains('process_failed') || exported.output.contains('desktop_timeout') {
 		return error('incorrect aggregate export: ${exported.output}')
 	}
+	kinds := run(program, ['kinds'])
+	if kinds.exit_code != 0 || 'service_restart_exhausted' !in kinds.output.split_into_lines()
+		|| kinds.output.contains('private-service') {
+		return error('diagnostics kinds did not list the declared schema')
+	}
+	older := run(program, ['show', '--kind', 'process_failed', '--component', 'private-previous'])
+	current := run(program, ['show', '--kind', 'process_failed', '--component', 'private-previous', '--current-boot'])
+	if older.exit_code != 0 || !older.output.contains(other_boot) || older.output.split_into_lines().len != 1
+		|| current.exit_code != 0 || current.output != '' {
+		return error('kind and component filters did not compose with boot scope')
+	}
+	only_crash := run(program, ['export', '--kind', 'process_crash', '--current-boot'])
+	if only_crash.exit_code != 0 || only_crash.output.trim_space() != '{"version":1,"events":[{"kind":"process_crash","count":1}]}' {
+		return error('event filter did not produce the expected redacted export: ${only_crash.output}')
+	}
+	for args in [['show', '--kind'], ['export', '--component', 'private-service'],
+		['show', '--kind', '999'], ['show', '--kind', 'process_crash', '--kind', 'desktop_ready'],
+		['show', '--component', '../x'], ['show', '--component', ''], ['kinds', 'extra']] {
+		refused := run(program, args)
+		if refused.exit_code != 1 || refused.output.contains('"kind":') {
+			return error('invalid diagnostic filter emitted a record or succeeded')
+		}
+	}
+	check_uptime_window(journal, boot_id)!
+	check_live_follow(journal, boot_id, 'private-system-live', program,
+		['follow', '2', '--current-boot', '--kind', 'service_started', '--component', 'private-system-live'])!
+	for value in ['0', '31', '999999999999999999999', '1.5', '-2'] {
+		invalid := run(program, ['follow', value])
+		if invalid.exit_code != 1 || !invalid.output.contains('duration must be 1 to 30 seconds') {
+			return error('invalid follow duration was accepted: ${value}')
+		}
+	}
 	os.chown(private_home, 1000, 1000)!
 	child := C.fork()
 	if child == 0 {
@@ -181,6 +318,9 @@ fn test_guest() ! {
 	if child < 0 || C.waitpid(child, &status, 0) != child || status != 0 {
 		return error('ordinary-user diagnostics scope failed')
 	}
+	report('HWTEST DIAGNOSTICS FOLLOW PASS system-and-session live JSON with boot filter and root-only system scope')
+	report('HWTEST DIAGNOSTICS FILTER PASS exact kind and component selection, unchanged export and permissions')
+	report('HWTEST DIAGNOSTICS UPTIME PASS inclusive endpoints, single boot, aggregate export and permissions')
 	if os.exists(app_fixture) {
 		report('HWTEST APP DIAGNOSTICS PASS')
 	}

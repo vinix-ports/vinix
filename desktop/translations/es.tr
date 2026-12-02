@@ -1324,6 +1324,9 @@ Esta red ya no está disponible. Busca de nuevo.
 settings.wifi.join.failed
 No se pudo conectar a esta red.
 -----
+settings.wifi.join.save_failed
+Conexión establecida, pero no se pudo guardar la red.
+-----
 settings.wifi.join.unsupported
 Este adaptador requiere una red protegida.
 -----
@@ -2350,6 +2353,15 @@ CPU del grupo
 -----
 activity.groups.sampled_cpu
 CPU de la muestra
+-----
+activity.groups.memory_pressure
+Presión de memoria
+-----
+activity.groups.cpu_throttles
+Límites de CPU
+-----
+activity.groups.io_throttles
+Límites de disco
 -----
 activity.startup.launch_ms
 {0} ms

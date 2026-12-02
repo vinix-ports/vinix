@@ -154,6 +154,21 @@ snapshot is unavailable. Shared pages can contribute to multiple members'
 resident sets. GPU time uses sampled members. Sampled CPU and GPU times
 include work done before a member joined and can fall as members leave.
 
+**Disk reads** and **Disk writes** show cumulative physical-device bytes
+accounted to the group and its descendants, including I/O retained after a
+member exits. The totals come from a complete `io.stat` snapshot and can
+include I/O from a group that is absent from the process snapshot. An
+unsupported or unverifiable group displays a dash. A verified idle group
+reports zero.
+
+**Memory pressure** shows the kernel's normal, high or critical state for
+the group's memory controller. High corresponds to usage above `memory.high`.
+Critical means usage reached the hard limit. **CPU throttle events** and
+**Disk throttle events** count cumulative controller events. The three
+values share the verified `resource.pressure` read with charged memory.
+Without a complete pressure summary they show dashes. A measured zero
+remains visible as zero.
+
 Group sampling runs while the view is active. It requires the process table
 and the procfs status before and after a membership read to agree on a nonzero
 accounting ID. The skipped count covers unavailable identities and records
@@ -164,12 +179,13 @@ and checks the device and inode on the actual count descriptor against
 accounting ID and the group's path. Older kernels and inaccessible or
 unverified cgroup mounts use sampled counts.
 
-Activity Monitor opens `cpu.stat` and `resource.pressure` relative to the
+Activity Monitor opens `cpu.stat`, `resource.pressure` and `io.stat` relative to the
 same pinned directory as the verified process-count file. Live lookups refuse
 links and nested mounts. Reading the pressure snapshot avoids a fresh walk of
 process page tables. The global cgroup root uses sampled CPU and resident
-memory. A cgroup namespace rooted in a real group can display its verified
-counters. The view lists groups represented in the process snapshot.
+memory and has no group disk or pressure totals. A cgroup namespace rooted
+in a real group can display its verified counters. The view lists groups
+represented in the process snapshot.
 
 The Activity host test runner includes `tests/activity_groups_test.v` for
 grouping, unavailable data, PID reuse, rendering and view navigation. The
@@ -254,6 +270,54 @@ and published app are in
 Its SHA-256 is `cbbbaf1ece98233bbde1dfee78bc60830cbbc6b39a18fce1cc860ec899e5c11e`.
 The decoded archive matched the original bytes, paths, modes, types and
 link targets.
+
+### Group disk I/O qualification
+
+Revision `b727dd448` passed on AArch64 HVF and x86-64 TCG with the retained
+cgroup kernels from `ad2b8822b`. Each descendant read 4 KiB from one identified
+disk and wrote 4 KiB to another. The descendant and its ancestor retained
+both exact totals after exit. The host checked the stored marker and the
+unchanged read disk. UID 1000 read the totals at its real group namespace
+root. The reader distinguished an idle group from the global root and
+refused a same-device bind over `io.stat`. Kernel slab classes stayed flat
+across two consecutive batches of 1,000 count, identity and disk-stat reads.
+
+The native desktop runner passed 81 integration and 16 lifetime cases,
+including translated labels and zero retained bytes over 24 live Groups
+refreshes. Three reader tests checked aggregation across the full 32-device
+limit, malformed records, overflow and the descriptor's device identity.
+The normal post-commit hook published the static AArch64 application with
+SHA-256 `bdf974f2ab2c040b91cf24b822c061332f80843ef1da307fb7803fe7c6aaa2df`.
+
+The retained archive includes the scoped patch, guest workspaces, host logs,
+kernel digests and published application. It is at
+`~/.local/state/vinix/section18-activity-group-disk/activity-group-disk.tar.zst`
+with SHA-256 `44e1fc48a044d7e4403b709fd584c465702849580719dfe87d248e3cb3958600`.
+The decoded archive matched the original bytes, paths, modes, types and
+link targets.
+
+### Group pressure qualification
+
+Revision `e8c865f6e` passed on AArch64 HVF and x86-64 TCG with the retained
+cgroup kernels from `ad2b8822b`. In both guests, crossing and clearing
+`memory.high` changed the memory state from normal to warning and back.
+CPU throttle events increased from zero to seven on AArch64 and zero to
+nine on x86-64. Disk throttle events increased from zero to one on both.
+Both guests refused a same-device bind over the pressure file and let UID
+1000 read a verified snapshot at its cgroup namespace root.
+
+All 81 native integration cases and 16 lifetime cases passed. They covered
+unavailable and malformed summaries, a measured zero, the critical label,
+all six desktop languages and 24 Groups refreshes with no retained heap
+allocations. The post-commit hook built and published the static AArch64 app
+from the feature revision. Its SHA-256 is
+`63283f3d04659daf08c3aedc4cda9abbbf02d039ddf0b2213cb9ae32d733f3d9`.
+
+The guest and native logs, tested kernels and binaries, source patch and
+published application are retained in
+`~/.local/state/vinix/section18-activity-group-pressure.hAq32a`. The verified
+sibling `.inventory.json` has SHA-256
+`6101347352b0265016eeb2ed9cf28495f020b8ff7da86709be10a4615ec0b6a3`.
 
 ### Activity heap fixtures
 

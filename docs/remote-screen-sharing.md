@@ -37,6 +37,29 @@ whole desktop. In control mode they can type, click, scroll, drag, and use
 window chrome. Sharing controls, the greeter, the Start menu, and system file
 choosers require local input.
 
+## Review sharing activity
+
+Read the session journal from the graphical account to review sharing activity.
+
+```sh
+vinix-diagnostics show --session --current-boot --component screen-share
+vinix-diagnostics export --session --current-boot --component screen-share
+```
+
+`screen_share_started` marks local approval, before the viewer completes the
+RFB handshake. `screen_share_control_granted` records approval with keyboard
+and pointer access. `screen_share_control_revoked` marks the return to
+view-only access or the end of an approved share that still had control.
+`screen_share_stopped` marks the end of an approved share observed by the
+compositor, including session lock and viewer disconnect.
+
+Each record uses a fixed component and event type with the journal's timing
+fields and boot identity. Both the PID and numeric detail are zero. Pending
+invitations and unapproved viewer requests leave the journal empty of sharing
+records. Export contains counts by event type. Recording is best effort, so
+the compositor can still revoke access when the session journal is unavailable.
+[Session journals](system-diagnostics.md)
+
 ## Clipboard text
 
 Use the red taskbar badge to open the sharing panel during a view-only share.
@@ -170,7 +193,7 @@ the transfer. The worker halts queued PCM when it observes revocation.
 
 ```sh
 v -gc none -manualfree -enable-globals -path '@vlib|@vmodules|.' test desktop/remoteshare
-desktop/tools/test-window-experience.sh screen_share_clipboard screen_share_input
+desktop/tools/test-window-experience.sh screen_share_clipboard screen_share_input screen_share_diagnostics
 ```
 
 The socket tests exercise the permission mode, one-shot listener, approval,
@@ -193,6 +216,9 @@ The receiving tests cover actual curl uploads, fragmented and invalid HTTP
 headers, expiry, discard, local-only save and refusal to overwrite a file.
 The audio tests also check clip length and framing, local-only consent,
 listener permissions, and cancellation while receiving.
+The diagnostics fixture uses real Unix socket peers and the compositor's local
+approval, keyboard and switch-user handlers. It checks event order and scope,
+repeated teardown, viewer disconnect and an unapproved pre-handshake write.
 
 The native interoperability fixture runs a stock LibVNCClient 0.9.15 viewer
 against the production RFB server over a same-account Unix socket. Build the
@@ -224,10 +250,11 @@ events, and verifies that revocation preserves view-only access until the
 share is closed. It checks one-shot clipboard transfers and revocation
 over the same connection.
 
-The audio fixture rejects a different UID and cancels a partial upload and
-an in-progress clip. It records a subsequent approved clip through VirtIO
-sound on AArch64 or Intel HDA on x86-64. Check the WAV to confirm that the
-approved tone played and that cancellation cut the other tone short.
+The audio fixture rejects a different UID, revokes a partial upload and
+checks that an upload connection closing during playback retires the worker.
+It records a subsequent approved clip through VirtIO sound on AArch64 or
+Intel HDA on x86-64. Check the WAV to confirm that the approved tone played
+and that disconnecting cut the other tone short.
 
 ```sh
 v -path '@vlib|@vmodules|tests/hardware-platform' run tests/remote-screen-sharing/check-audio.v \
@@ -307,3 +334,17 @@ The checked archive `screen-audio-verified.tar.zst` in
 `~/.local/state/vinix/section18-screen-audio` preserves the complete guest
 workspaces, waveform captures, source patch, logs and kernel checksums.
 Its SHA-256 is `1ad1757801c26ae242703e814f5a6cd074838199b55aab135ba5e3ed1b238687`.
+
+### Sharing activity qualification
+
+Revision `286842419` passed the macOS headless compositor diagnostics, input
+and clipboard tests and the native manual-free journal and RFB suites. The
+compositor fixture used real Unix socket peers, input from a keyboard pipe
+and the switch-user handler up to the login manager handoff. It checked the
+records' order, private file mode, fixed fields and omission of unapproved
+viewer traffic. A rebuilt diagnostics command listed all four event kinds.
+
+Logs, the tested CLI and source pins are retained at
+`~/.local/state/vinix/section18-screen-share-diagnostics.jH8GnW`. The verified
+sibling `.inventory.json` has SHA-256
+`b8c92e0bca0d6ae594bd1b2d5d8c688c1be3076c8599c138d9abb3922b5bdc34`.

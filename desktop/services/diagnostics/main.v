@@ -12,7 +12,11 @@ import time
 
 fn C.ioctl(int, u64, ...voidptr) int
 
-const help = 'Usage\n  vinix-diagnostics show [--system|--session] [--current-boot]\n  vinix-diagnostics export [--system|--session] [--current-boot]\n  vinix-diagnostics inspect PID [--thread TID]\n  vinix-diagnostics observe PID [--thread TID] SECONDS\n  vinix-diagnostics stack PID [--thread TID]\n  vinix-diagnostics failures\n  vinix-diagnostics crashes\n\nshow prints private JSON Lines records. export prints aggregate event counts.\nRoot reads the system journal by default. Other users read their session journal.\n--current-boot limits either journal command to records from this boot.\ninspect prints a read-only snapshot of an accessible task.\nobserve samples the same task once a second for 1 to 30 seconds.\nstack prints a bounded private sample of user instruction addresses.\nfailures lists accessible recent signal deaths and nonzero exits.\ncrashes prints accessible recent synchronous user crash stacks.'
+const journal_options = '[--system|--session] [--current-boot] [--kind KIND]'
+const component_option = ' [--component NAME]'
+const uptime_options = ' [--uptime-from-ms MS] [--uptime-to-ms MS]'
+const uptime_error = 'diagnostics uptime bounds must be decimal milliseconds from 0 to 9223372036854775807'
+const help = 'Usage\n  vinix-diagnostics show ${journal_options}${component_option}${uptime_options}\n  vinix-diagnostics export ${journal_options}${uptime_options}\n  vinix-diagnostics follow SECONDS ${journal_options}${component_option}\n  vinix-diagnostics kinds\n  vinix-diagnostics inspect PID [--thread TID]\n  vinix-diagnostics observe PID [--thread TID] SECONDS [--stack]\n  vinix-diagnostics stack PID [--thread TID]\n  vinix-diagnostics failures\n  vinix-diagnostics crashes\n\nshow prints private JSON Lines records. export prints aggregate event counts.\nfollow streams new private records for 1 to 30 seconds.\nRoot reads the system journal by default. Other users read their session journal.\n--current-boot limits journal commands to records from this boot.\nUptime bounds are inclusive milliseconds and require --current-boot.\nkinds lists names accepted by --kind.\n--component limits private output to an exact component identifier.\ninspect prints a read-only snapshot of an accessible task.\nobserve samples the same task once a second for 1 to 30 seconds. --stack adds its user stack to each sample.\nstack prints a bounded private sample of user instruction addresses.\nfailures lists accessible recent signal deaths and nonzero exits.\ncrashes prints accessible recent synchronous user crash stacks.'
 
 // The desktop switches the console to KD_GRAPHICS on its first frame. The
 // existing ARM watchdog still sends its deeper thread dump to the console.
@@ -66,20 +70,76 @@ fn show_event(event diagnosticlog.Event) {
 	println(line)
 }
 
+fn show_followed_event(event diagnosticlog.Event) {
+	show_event(event)
+	flush_stdout()
+}
+
+fn uptime_bound(value string) ?i64 {
+	if value.len == 0 || value.len > 19 { return none }
+	mut parsed := u64(0)
+	for byte in value {
+		if byte < `0` || byte > `9` { return none }
+		parsed = parsed * 10 + u64(byte - `0`)
+	}
+	if parsed > u64(max_i64) { return none }
+	return i64(parsed)
+}
+
 fn view_journal(args []string) ! {
-	if args[0] !in ['show', 'export'] {
+	command := args[0]
+	if command !in ['show', 'export', 'follow'] {
 		return error('unknown diagnostics command. Run vinix-diagnostics --help.')
+	}
+	syntax := if command == 'follow' { 'follow SECONDS' } else { command }
+	private_options := if command != 'export' { component_option } else { '' }
+	window_options := if command != 'follow' { uptime_options } else { '' }
+	mut seconds := 0
+	mut option_start := 1
+	if command == 'follow' {
+		if args.len < 2 {
+			return error('usage: vinix-diagnostics ${syntax} ${journal_options}${private_options}')
+		}
+		seconds = decimal(args[1]) or {
+			return error('diagnostics follow duration must be 1 to 30 seconds')
+		}
+		option_start++
 	}
 	mut scope := ''
 	mut current := false
-	for option in args[1..] {
+	mut kind := ?diagnosticlog.Kind(none)
+	mut component := ''
+	mut from_ms := ?i64(none)
+	mut to_ms := ?i64(none)
+	for at := option_start; at < args.len; at++ {
+		option := args[at]
 		if option == '--current-boot' && !current {
 			current = true
 		} else if option in ['--system', '--session'] && scope == '' {
 			scope = option
+		} else if option == '--kind' && kind == none && at + 1 < args.len {
+			at++
+			kind = diagnosticlog.kind_named(args[at]) or {
+				return error('unknown diagnostics event kind. Run vinix-diagnostics kinds.')
+			}
+		} else if option == '--component' && command != 'export' && component == '' && at + 1 < args.len {
+			at++
+			component = args[at]
+			if !diagnosticlog.valid_component_name(component) {
+				return error('invalid diagnostics component filter')
+			}
+		} else if command != 'follow' && option == '--uptime-from-ms' && from_ms == none && at + 1 < args.len {
+			at++
+			from_ms = uptime_bound(args[at]) or { return error(uptime_error) }
+		} else if command != 'follow' && option == '--uptime-to-ms' && to_ms == none && at + 1 < args.len {
+			at++
+			to_ms = uptime_bound(args[at]) or { return error(uptime_error) }
 		} else {
-			return error('usage: vinix-diagnostics ${args[0]} [--system|--session] [--current-boot]')
+			return error('usage: vinix-diagnostics ${syntax} ${journal_options}${private_options}${window_options}')
 		}
+	}
+	if !current && (from_ms != none || to_ms != none) {
+		return error('diagnostics uptime bounds require --current-boot')
 	}
 	journal := if scope == '--system' || (scope == '' && C.getuid() == 0) {
 		diagnosticlog.system()!
@@ -88,10 +148,19 @@ fn view_journal(args []string) ! {
 	}
 	boot_id := if current { diagnosticlog.current_boot_id()! } else { '' }
 	defer { unsafe { boot_id.free() } }
-	if args[0] == 'export' {
-		println(json2.encode(journal.summary(boot_id: boot_id)!))
+	options := diagnosticlog.ScanOptions{
+		boot_id: boot_id
+		kind: kind
+		component: component
+		uptime_from_ms: from_ms
+		uptime_to_ms: to_ms
+	}
+	if command == 'follow' {
+		journal.follow(seconds, show_followed_event, options)!
+	} else if command == 'export' {
+		println(json2.encode(journal.summary(options)!))
 	} else {
-		journal.scan(show_event, boot_id: boot_id)!
+		journal.scan(show_event, options)!
 	}
 }
 
@@ -104,15 +173,22 @@ fn run(args []string) ! {
 		println(help)
 		return
 	}
+	if args[0] == 'kinds' {
+		if args.len != 1 { return error('usage: vinix-diagnostics kinds') }
+		$for kind in diagnosticlog.Kind.values {
+			println(kind.name)
+		}
+		return
+	}
 	if args[0] == 'inspect' {
 		println(json2.encode(inspect(args[1..])!))
 		return
 	}
 	if args[0] == 'observe' {
 		observation := observe(args[1..])!
-		defer { unsafe { observation.samples.free() } }
+		defer { observation.release() }
 		line := json2.encode(observation)
-		defer { unsafe { line.free() } }
+		defer { release_task_bytes(line.str, uint(line.len)) }
 		println(line)
 		return
 	}

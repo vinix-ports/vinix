@@ -293,6 +293,11 @@ fn main() {
 	// Downloads and so on from here on.
 	desktop_use_user_home(desktop_prepare_user_home(desktop_home, desktop_users_directory))
 	_ = session_start(desktop.home)
+	$if arm64 {
+		if desktop_wifi_ctl_available() {
+			spawn reconnect_saved_wifi()
+		}
+	}
 	gpu_present_startup_stage(c'user home ready')
 	// A new account can review the native release applications in Software;
 	// legacy optional installs run in a Terminal after the desktop is up.
@@ -311,7 +316,7 @@ fn main() {
 	mut launch_default_files := false
 	if options.open.len == 0 && desktop.restore_shell_session() {
 		if launch_install_terminal { desktop.launch_titled_at_startup('Terminal') }
-	} else if options.open.len == 0 {
+	} else if options.open.len == 0 && !desktop.mobile_layout() {
 		gpu_present_startup_stage(c'creating initial System window')
 		desktop.spawn('System', .system, 580, 60, 372, 232)
 		gpu_present_startup_stage(c'initial System window created')

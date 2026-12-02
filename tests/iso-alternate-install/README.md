@@ -35,17 +35,115 @@ authenticated-format variable store with regular boot variables.
 
 Append `--signed SYSTEM_UPDATE IMAGE_MANIFEST RELEASE_SIGNATURE` with absolute
 paths to the three release tools to run the seven boots through the signed
-workflow. Both kernels must support keeping the signed ISO marker in a
-prepared ext2 installation. The fixture signs the exact unattended optical
-images, reviews and stages them, and attaches the staged bytes directly.
+workflow. Both kernels must expose a boot UUID and keep the signed ISO
+marker in a prepared ext2 installation. The fixture signs the exact
+unattended optical images, reviews and stages them, and attaches the staged
+bytes directly.
 The disk-only guests run `vinix-admin updates installed-receipt` under
 UID and GID 1000 with a fresh challenge from the workstation. The verifier
 checks both installed slots, refuses a wrong EFI UUID, stale challenge and
 stale source marker, and compares both installed EFI kernel files with the
-corresponding signed ISO. The disposable signing key stays in temporary
+corresponding signed ISO. Provisioning boots must refuse an installed receipt.
+The same disk-only boots exercise the production first-frame helper using
+a console graphics transition. The readiness command refuses UID 1000 and
+requires evidence for the current boot. The final restored-original boot
+checks that the earlier journal event on that root cannot establish
+readiness before the probe runs again. The workstation checks the candidate
+and original readiness receipts against their approved signed images.
+The disposable signing key stays in temporary
 storage. The `VINIX_SIGNED_SLOT_SOURCE` override identifies the source Git
 repository when the runner is built from an isolated source snapshot.
 [Signed system image tools](../../docs/system-update-review.md)
+
+### One-shot boot
+
+Run the one-shot fixture against the retained signed QEMU evidence containing
+`target.qcow2`, `boot-alternate.receipt.json`, and `rollback-original.receipt.json`.
+Build the boot selection and signed system update workstation tools first.
+The fixture keeps the signed disk as a read-only backing file and uses one
+writable overlay. It provisions both known ESP paths in a private VARS file.
+
+```sh
+v -cc cc -o /tmp/vinix-uefi-boot-once tools/uefi-boot-once
+v -cc cc -path '@vlib|@vmodules|.|tests/hardware-platform' run \
+    tests/iso-alternate-install --boot-once /tmp/vinix-uefi-boot-once \
+    "$system_update" "$signed_qemu_evidence" "$ovmf_vars" "$new_state_dir"
+```
+
+The fixture boots the original before review. It refuses a stale fingerprint
+and an attempt to overwrite the original file, then stages the trial VARS
+copy. A second review of the copy refuses the pending `BootNext`. The
+candidate boots once and the original returns using that same copy. Fresh
+installed receipts must match the previously verified signed releases and
+slot identities, and both guests must find their independent persistent
+markers. `BootOrder` remains identical and the input disk and reviewed VARS
+file retain their original SHA-256 digests. [One-boot procedure](../../docs/iso-partition-install.md#try-the-candidate-for-one-boot-in-x86-64-qemu)
+
+### Supervised installed-slot trial
+
+Use the original signed fixture workspace, whose `qemu` directory contains
+both approved image caches, approval receipts, trusted signers, and the
+prepared `target.qcow2`. Verify the workspace against the published signed
+installed-slot archive checksum below before running. Keep its inputs
+unchanged during the trial.
+
+```sh
+v -cc cc -path '@vlib|@vmodules|.|tests/hardware-platform' run \
+    tests/iso-alternate-install --boot-health /tmp/vinix-uefi-boot-once \
+    "$system_update" "$signed_qemu_evidence" "$ovmf_vars" "$new_state_dir" 100
+```
+
+The command uses a fresh overlay and private VARS copy for each run. It
+requires the expected persistent-file marker and a fresh installed receipt for
+the candidate before the deadline. The existing verifier checks the signed
+image, the EFI partition UUID and the challenge. The candidate result also
+matches the established disk and root identity. A missing or rejected
+candidate receipt triggers a QMP reset of the controller's own guest. The
+original then has up to four minutes to return its own verified persistent
+marker and receipt. The controller records `candidate-verified` or
+`original-restored` in `health-result.json` after checking that `BootNext`
+is consumed, `BootOrder` is unchanged, and the source disk and VARS digests
+still match.
+
+Repeat the command in a new state directory with
+`--withhold-candidate-probe` after the deadline argument to test recovery.
+Use a deadline long enough for OVMF and the candidate to reach the receipt
+prompt. The controller records the prompt, lets the guest wait for its
+challenge, and checks that the actual deadline triggered the reset. The
+original must answer a different challenge on the same QEMU process, VARS copy
+and overlay. The serial and QMP logs record the boundary between boots.
+
+The supervised mode depends on the signed test guest's private serial probe.
+An inaccessible QEMU monitor or a failed original-slot check leaves the run
+failed for inspection.
+
+### Supervised desktop first-frame trial
+
+Use the retained [first-frame fixture](#desktop-first-frame-receipt-qualification)
+for this mode. Pass its `proof/qemu` directory after verifying the original
+workspace against its inventory. The supervisor attaches the retained sparse
+`target.raw` as backing for a fresh QCOW2 overlay.
+
+```sh
+v -cc cc -path '@vlib|@vmodules|.|tests/hardware-platform' run \
+    tests/iso-alternate-install --boot-health-ready /tmp/vinix-uefi-boot-once \
+    "$system_update" "$signed_readiness_evidence" "$ovmf_vars" "$new_state_dir" 100
+```
+
+The supervisor first verifies fresh original-slot readiness and records its
+kernel boot UUID. To confirm the candidate, it verifies the installed receipt
+and the matching first-frame receipt against the signed inventory, expected
+EFI partition UUID, fresh challenge and baseline boot UUID. If the candidate
+cannot provide this evidence by the deadline, the supervisor resets the same
+guest and verifies a fresh first-frame receipt from the restored original.
+
+Append `--withhold-candidate-ready` in a new state directory to exercise
+recovery after the candidate's installed receipt already passed verification.
+This control discards the candidate's first-frame message in the workstation
+supervisor. The serial trace still records it. The deadline must trigger the
+reset, and the original must answer a new challenge with a fresh boot UUID.
+The fixture drives the console transition observed by the production boot
+helper, which keeps this check scoped to first-frame evidence in QEMU.
 
 ## Qualification
 
@@ -70,3 +168,131 @@ Its SHA-256 is `188ecba6c702dc0c0e9136c0a5f4afa560945bbbb397fc0a96f381ac1d036dee
 The archived QCOW2 disk matched the whole logical raw disk through
 `qemu-img compare`. The decoded archive matched the retained workspace's
 bytes, paths, modes, types, and link targets.
+
+### Signed installed-slot qualification
+
+Revision `d60707a9e` passed seven x86-64 UEFI boots on QEMU TCG. The test
+installed reviewed and staged ISO bytes, refused an occupied alternate,
+cut power after the first EFI write, rebooted the original from disk, and
+completed the alternate installation on retry. The workstation verified
+fresh receipts from original recovery, the candidate's disk-only boot and
+the final rollback. It refused a wrong EFI UUID, an old challenge and a
+source marker from the other signed release. Both EFI kernels matched
+their signed image bytes. Candidate operations preserved the original EFI
+and ext2 partitions, both GPT copies and the neighboring data partition.
+
+Both kernel architectures built. The AArch64 optical original, candidate
+and restore regression passed, as did seven native V test files covering
+the update, signature, receipt, admin dispatch and partition code. The
+x86-64 Linux workstation tool linked statically. The installed-slot
+runtime test used x86-64 UEFI.
+
+The complete test workspace is in
+`~/.local/state/vinix/section18-signed-installed-slot/signed-installed.tar.zst`
+with SHA-256 `375b54df248c9961b2e7c0ae8def08050a84d3c5afece5bd76ac6d6ccf2c86ad`.
+The archive includes the frozen source inputs, staged signed images, serial
+receipts, firmware settings and both EFI kernel comparisons. The retained
+QCOW2 matches the complete logical test disk. The decoded archive matched
+the retained paths, bytes, types, modes and link targets.
+
+### One-shot installed-slot qualification
+
+Revision `4e7b51156` passed three disk-only boots in QEMU 11.1.3 with
+x86-64 OVMF and TCG. Firmware started `Boot0001`, `Boot0002`, then `Boot0001`.
+The last two boots used the same staged pflash copy. OVMF consumed `BootNext`
+while preserving `BootOrder` as `[1, 2, 0, 3, 4]`. All three boots returned
+fresh receipts matching the signed fixture's release measurements and GPT
+slot identities. The original and candidate retained their independent
+persistent files. The backing QCOW2 and reviewed VARS file kept their
+recorded SHA-256 digests. The fixture also refused a stale fingerprint, the
+occupied output name and a review while `BootNext` was pending.
+
+The native V tests passed and an x86-64 Linux build linked statically. The
+runtime test used QEMU on macOS. The source, firmware and backing inputs,
+serial logs, receipts, and VARS snapshots are preserved in
+`~/.local/state/vinix/section18-uefi-boot-once/boot-once.tar.zst`.
+The archive SHA-256 is `b5d1f0810a5608d86675bed881b386b6e368394868e69df26124ad94f889f2ae`.
+The decoded archive matched the retained paths, bytes, types, modes and
+link targets.
+
+### Supervised rollback qualification
+
+Revision `8fbad9e4e` passed healthy and stalled trials on x86-64 QEMU
+11.1.3 TCG with OVMF, using the verified signed installed-slot archive.
+The healthy candidate returned a fresh receipt that matched its signed
+image in 4.761 seconds under a 100-second deadline. It verified the
+candidate's durable marker and left the original first in the persistent
+boot order.
+
+The second trial withheld the challenge after the candidate reached its
+serial receipt prompt. The configured 35-second deadline expired
+35.009 seconds after guest start. QMP acknowledged one host reset and
+firmware started `Boot0001` after `Boot0002` in the same QEMU process,
+on the same VARS copy and overlay. The original verified its durable marker
+and returned a new receipt matching the signed original image, challenge,
+disk UUID and both partition UUIDs. Firmware consumed `BootNext` and kept
+`BootOrder`. The backing image and reviewed VARS digests remained intact.
+The manual one-shot regression passed. A substituted candidate approval
+failed the preflight verifier before candidate launch, and an invalid
+deadline failed before creating state.
+
+The complete inputs, source patch, binary digests, boot workspaces,
+verification output and serial and QMP traces are archived at
+`~/.local/state/vinix/section18-slot-health/slot-health.tar.zst`.
+The verified SHA-256 is
+`1485956fb5b64c8ec492b7dddc30be395f56d41199e4c1fa1bf56c4395262431`.
+The decoded archive matched its retained original bytes, paths, modes,
+types, and link targets.
+
+### Desktop first-frame receipt qualification
+
+Revision `b814108ac`, tested as a scoped patch on `169976c93`, passed the
+seven signed installed-slot boots on x86-64 QEMU 11.1.3 TCG with OVMF. The
+fixture drove the console graphics transition on the installed root and
+ran the production boot helper. The original, candidate and restored
+boots produced their installed measurements with distinct kernel UUIDs.
+Before the final helper ran, the command rejected the earlier desktop
+ready record retained on the original root. Installer boots and UID 1000
+could not obtain a readiness receipt.
+
+The workstation verified the candidate and restored original against
+their approved signed inventories, expected EFI UUIDs and fresh
+challenges. It rejected a receipt reporting the previous boot UUID.
+Both boot environments preserved their persistent markers. The five
+native test files passed, and the production-mode tool linked statically
+for AArch64 and x86-64.
+
+The complete source patch, test binaries, signed cache, logs and sparse raw
+disk are retained in
+`~/.local/state/vinix/section18-installed-ready.GDzarn/proof`.
+The adjacent `installed-ready.inventory.json` passed a full read-back
+of logical bytes, paths, sizes, modes, types and link targets. Its SHA-256 is
+`ed3510327dd5ca45888fe436f9580879609d8b482594d02e8a0266501a0bc425`.
+
+### Supervised first-frame qualification
+
+Revision `408f11b7d` passed x86-64 QEMU 11.1.3 TCG with OVMF using the
+readiness fixture above. The original disk passed a complete inventory check
+before both runs. Each run attached that disk through a writable QCOW2
+overlay and fetched a fresh original-slot first-frame receipt for its baseline.
+
+The healthy run verified the candidate's installed measurement and first-frame
+receipt in 5.426 seconds. In the second run the installed receipt passed and the
+supervisor withheld the first-frame message. At 35.029 seconds the deadline
+expired and QMP acknowledged one host reset. The original returned a verified
+first-frame receipt for a fresh challenge and boot UUID. The reset and
+restored receipt checks used the same QEMU process, VARS copy and disk overlay.
+Both runs preserved `BootOrder`, consumed `BootNext`, and preserved the source
+disk and reviewed VARS hashes.
+
+The earlier one-shot mode and both plain installed-receipt supervisor outcomes
+passed again. The readiness mode refused the legacy fault flag and an invalid
+deadline before creating state. Five native V test files passed. The guest
+fixture drove the production boot helper through the console graphics
+transition. Continuous desktop health supervision remains open.
+
+The scoped patch, binary digests, overlays, and all serial and QMP traces
+are retained in `~/.local/state/vinix/section18-readiness-supervisor.0jLzT5/proof`.
+The adjacent `readiness-supervisor.inventory.json` passed complete read-back
+of paths, bytes, sizes, modes, types and targets. Its SHA-256 is
+`8510fae65e6ce3cfb276e3263ab313323f6296ec10a4bb40e017a13f7aee2813`.

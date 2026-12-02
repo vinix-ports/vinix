@@ -4,6 +4,8 @@ module main
 import apkprovenance
 import crypto.sha256
 import json2
+import limineprovenance
+import nativedesktopprovenance
 import os
 import tarstream
 import tools.packages.pkgcore
@@ -14,7 +16,8 @@ const inventory_entry_limit = 32 * 1024
 const alpine_receipt_paths = [apkprovenance.network_receipt_path, apkprovenance.toolchain_receipt_path,
 	apkprovenance.utilities_receipt_path, apkprovenance.x11_receipt_path,
 	apkprovenance.x11_legacy_glx_receipt_path, apkprovenance.ruby_receipt_path,
-	apkprovenance.go_receipt_path, apkprovenance.minirootfs_receipt_path]!
+	apkprovenance.go_receipt_path, apkprovenance.java_receipt_path,
+	apkprovenance.minirootfs_receipt_path]!
 
 struct Source {
 	repository               string
@@ -63,6 +66,9 @@ struct Image {
 	alpine_x11_legacy_glx  ?apkprovenance.Layer           @[omitempty]
 	alpine_ruby            ?apkprovenance.Layer           @[omitempty]
 	alpine_go              ?apkprovenance.Layer           @[omitempty]
+	alpine_java            ?apkprovenance.Layer           @[omitempty]
+	limine                 ?limineprovenance.Layer       @[omitempty]
+	native_desktop         ?nativedesktopprovenance.Layer @[omitempty]
 	members                []Member
 }
 
@@ -164,6 +170,7 @@ fn capture_archive(path string, iso Artifact, architecture string, receipt ?Arti
 	mut alpine_release := ''
 	mut installed_release := ''
 	mut alpine_receipts := map[string]string{}
+	mut native_receipt := ''
 	mut buffer := []u8{len: 64 * 1024}
 	for {
 		item := reader.next() or {
@@ -182,8 +189,12 @@ fn capture_archive(path string, iso Artifact, architecture string, receipt ?Arti
 		names[name] = true
 		mut digest := ''
 		is_alpine_receipt := name in alpine_receipt_paths
+		is_native_receipt := name == nativedesktopprovenance.receipt_path
 		if is_alpine_receipt && (!item.regular() || item.size == 0 || item.size > apkprovenance.max_receipt_bytes) {
 			return error('invalid Alpine provenance member: ${name}')
+		}
+		if is_native_receipt && (!item.regular() || item.size == 0 || item.size > nativedesktopprovenance.max_receipt_bytes) {
+			return error('invalid native desktop provenance member: ${name}')
 		}
 		if item.regular() {
 			mut receipt_bytes := []u8{}
@@ -198,7 +209,7 @@ fn capture_archive(path string, iso Artifact, architecture string, receipt ?Arti
 					break
 				}
 				hash.write(buffer[..n])!
-				if is_alpine_receipt { receipt_bytes << buffer[..n] }
+				if is_alpine_receipt || is_native_receipt { receipt_bytes << buffer[..n] }
 				if is_marker {
 					value := buffer[..n].bytestr()
 					if name == '/etc/alpine-release' {
@@ -211,6 +222,9 @@ fn capture_archive(path string, iso Artifact, architecture string, receipt ?Arti
 			digest = hash.sum([]u8{}).hex()
 			if is_alpine_receipt {
 				alpine_receipts[name] = receipt_bytes.bytestr()
+			}
+			if is_native_receipt {
+				native_receipt = receipt_bytes.bytestr()
 			}
 			if name.starts_with('/usr/share/licenses/') {
 				notice_paths << name
@@ -260,6 +274,23 @@ fn capture_archive(path string, iso Artifact, architecture string, receipt ?Arti
 			}
 		}
 	}
+	mut native_desktop := ?nativedesktopprovenance.Layer(none)
+	if native_receipt != '' {
+		mut files := map[string]nativedesktopprovenance.File{}
+		for member in members {
+			if member.path in nativedesktopprovenance.executable_paths || member.path == nativedesktopprovenance.boot_link {
+				files[member.path] = nativedesktopprovenance.File{
+					path: member.path
+					kind: member.type
+					mode: if member.type == 'symlink' { 0 } else { member.mode }
+					bytes: member.bytes
+					sha256: member.sha256
+					target: member.target
+				}
+			}
+		}
+		native_desktop = nativedesktopprovenance.match_image(native_receipt, architecture, files)!
+	}
 	return Image{
 		iso:                    iso
 		initramfs:              initramfs
@@ -275,8 +306,36 @@ fn capture_archive(path string, iso Artifact, architecture string, receipt ?Arti
 		alpine_x11_legacy_glx:  alpine_layer(alpine_layers, apkprovenance.x11_legacy_glx_receipt_path)
 		alpine_ruby:            alpine_layer(alpine_layers, apkprovenance.ruby_receipt_path)
 		alpine_go:              alpine_layer(alpine_layers, apkprovenance.go_receipt_path)
+		alpine_java:            alpine_layer(alpine_layers, apkprovenance.java_receipt_path)
+		native_desktop:         native_desktop
 		members:                members
 	}
+}
+
+fn extract_limine(xorriso string, iso string, directory string, architecture string) !limineprovenance.Layer {
+	paths := [limineprovenance.receipt_path, ...limineprovenance.member_paths(architecture)!]
+	mut lookup := ['-no_rc', '-indev', iso]
+	mut extract := ['-no_rc', '-osirrox', 'on', '-indev', iso]
+	for path in paths {
+		limit := if path == limineprovenance.receipt_path {
+			limineprovenance.receipt_limit
+		} else {
+			limineprovenance.member_limit
+		}
+		lookup << ['-find', os.dir(path), '-maxdepth', '1', '-name', os.file_name(path), '-type',
+			'f', '-size', '-=${limit}c', '-exec', 'echo', '--']
+		extract << ['-extract_single', path, os.join_path(directory, os.file_name(path))]
+	}
+	matches := command(xorriso, lookup)!.split_into_lines()
+	for path in paths {
+		if "'${path}'" !in matches {
+			return error('missing, oversized or nonregular Limine provenance member: ${path}')
+		}
+	}
+	command(xorriso, extract)!
+	content := limineprovenance.read_bounded(os.join_path(directory,
+		os.file_name(limineprovenance.receipt_path)), limineprovenance.receipt_limit)!
+	return limineprovenance.match_image(content.bytestr(), architecture, directory)
 }
 
 fn capture_image(iso_path string, architecture string, receipt_path string) !Image {
@@ -295,12 +354,19 @@ fn capture_image(iso_path string, architecture string, receipt_path string) !Ima
 	defer { os.rmdir_all(scratch) or {} }
 	path := os.join_path(scratch, 'initramfs.tar.gz')
 	xorriso := os.find_abs_path_of_executable('xorriso')!
-	command(xorriso, ['-osirrox', 'on', '-indev', os.abs_path(iso_path), '-extract',
-		'/boot/initramfs.tar.gz', path])!
+	iso_absolute := os.abs_path(iso_path)
+	listing := command(xorriso, ['-no_rc', '-osirrox', 'on', '-indev', iso_absolute,
+		'-find', '/boot', '-maxdepth', '1', '-name', os.file_name(limineprovenance.receipt_path),
+		'-exec', 'echo', '--', '-extract', '/boot/initramfs.tar.gz', path])!
+	mut limine := ?limineprovenance.Layer(none)
+	if "'${limineprovenance.receipt_path}'" in listing.split_into_lines() {
+		limine = extract_limine(xorriso, iso_absolute, scratch, architecture)!
+	}
 	if pkgcore.hash_file(iso_path)! != iso.sha256 {
 		return error('ISO changed while capturing its initramfs')
 	}
-	return capture_archive(path, iso, architecture, receipt)
+	image := capture_archive(path, iso, architecture, receipt)!
+	return Image{ ...image, limine: limine }
 }
 
 fn manifest_text(manifest Manifest) string {
@@ -369,7 +435,11 @@ fn run() ! {
 	if os.args.len == 4 && os.args[1] == 'check-checksums' {
 		return check_checksums(os.args[2], os.args[3])
 	}
-	return error('usage: image-manifest record ISO ARCH TAG CHANNEL REPO CHECKOUT COMMIT UI2 V [PACKAGE_RECEIPT]\n       image-manifest verify ISO MANIFEST [PACKAGE_RECEIPT]\n       image-manifest check-checksums MANIFEST SHA256SUMS')
+	if os.args.len == 4 && os.args[1] == 'native-receipt' {
+		print(nativedesktopprovenance.record(os.args[2], os.args[3])!)
+		return
+	}
+	return error('usage: image-manifest record ISO ARCH TAG CHANNEL REPO CHECKOUT COMMIT UI2 V [PACKAGE_RECEIPT]\n       image-manifest verify ISO MANIFEST [PACKAGE_RECEIPT]\n       image-manifest check-checksums MANIFEST SHA256SUMS\n       image-manifest native-receipt ARCH QUALIFICATION_PROOF')
 }
 
 fn main() {

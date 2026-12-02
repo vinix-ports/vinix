@@ -9,7 +9,7 @@
 # and for the options below ./scripts/build-python-amd64.sh and
 # ./scripts/build-v-amd64.sh.
 #
-# Usage: ./scripts/build-desktop-amd64.sh [--no-iso] [--no-initramfs] [--with-firefox] [--with-x11]
+# Usage: ./scripts/build-desktop-amd64.sh [--no-iso|--no-initramfs] [--with-firefox] [--with-x11]
 #            [--with-python] [--with-v] [--with-oh-my-zsh] [--with-vendetta]
 #
 #   --no-initramfs  build the desktop and services only. VINIX_AMD64_SYSROOT
@@ -26,6 +26,7 @@
 #   --with-oh-my-zsh  keep Oh My Zsh for root's shell; otherwise root's
 #                   .zshrc is build-support/zshrc
 #   --with-vendetta build Vendetta with the native Vinix window backend
+# SOURCE_DATE_EPOCH sets the desktop's embedded build time.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
@@ -78,6 +79,15 @@ fi
 V="${V:-}"
 . "$SCRIPT_DIR/build-support/find-v.sh"
 
+DESKTOP_BUILD_EPOCH=""
+DESKTOP_C_FLAGS=(-D_GNU_SOURCE)
+if [ "${SOURCE_DATE_EPOCH+x}" = x ]; then
+    DESKTOP_BUILD_EPOCH="$(env -u SOURCE_DATE_EPOCH "$SCRIPT_DIR/build-support/run-v-tool.sh" \
+        "$SCRIPT_DIR/build-support/desktop-build-epoch.v" "$SOURCE_DATE_EPOCH")"
+    DESKTOP_C_FLAGS+=("-ffile-prefix-map=$SCRIPT_DIR=/usr/src/vinix"
+        "-ffile-prefix-map=$BUILD_DIR=/usr/src/vinix/build")
+fi
+
 if [ -n "${VINIX_UI2_SOURCE:-}" ]; then
     UI2_SOURCE="$VINIX_UI2_SOURCE"
 elif [ -f "$SCRIPT_DIR/../ui2/v.mod" ]; then
@@ -117,10 +127,11 @@ if [ "$MAKE_INITRAMFS" -eq 1 ]; then
             exit 1
         fi
     done
-    if [ ! -x "$NETWORK_TOOLS_STAGING/usr/sbin/sshd" ] ||
+    if [ ! -x "$NETWORK_TOOLS_STAGING/bin/ping" ] ||
+       [ ! -x "$NETWORK_TOOLS_STAGING/usr/sbin/sshd" ] ||
        [ ! -x "$NETWORK_TOOLS_STAGING/usr/lib/ssh/sshd-session.pam" ] ||
        [ ! -s "$NETWORK_TOOLS_STAGING/etc/pam.d/vinix-sshd" ]; then
-        echo "ERROR: network tools need the PAM-enabled OpenSSH server; run ./scripts/build-network-tools-amd64.sh first" >&2
+        echo "ERROR: network tools need ping and the PAM-enabled OpenSSH server; run ./scripts/build-network-tools-amd64.sh first" >&2
         exit 1
     fi
 fi
@@ -160,9 +171,11 @@ if [ ! -f "$UI2_SOURCE/ui/vml_compiled.v" ] || \
 fi
 
 if [ "$gcc_triplet" = x86_64-alpine-linux-musl ]; then
-    echo "==> Staging Alpine's prebuilt amd64 userland and toolchain..."
-    VINIX_AMD64_USERLAND_BUILD_DIR="$USERLAND_DIR" VINIX_ALPINE_DEVTOOLS=1 \
-        "$SCRIPT_DIR/scripts/build-userland-amd64.sh"
+    if [ "$MAKE_INITRAMFS" -eq 1 ]; then
+        echo "==> Staging Alpine's prebuilt amd64 userland and toolchain..."
+        VINIX_AMD64_USERLAND_BUILD_DIR="$USERLAND_DIR" VINIX_ALPINE_DEVTOOLS=1 \
+            "$SCRIPT_DIR/scripts/build-userland-amd64.sh"
+    fi
     "$SCRIPT_DIR/build-support/musl/stage" --arch x86_64 --staging "$SYSROOT"
 fi
 if [ ! -f "$SYSROOT/usr/lib/libc.a" ] || [ ! -d "$SYSROOT/usr/include" ]; then
@@ -197,11 +210,15 @@ rm -f "$APP_SRC/gpu_present.h"
 "$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/build-support/stage-v-runtime.v" "$BUILD_DIR/v-runtime"
 
 echo "==> Translating the amd64 desktop to C..."
-BUILD_STAMP="${VINIX_BUILD_STAMP:-$(date '+%m-%d %H:%M')}"
-"$V" -os linux -arch x64 \
+if [ -n "$DESKTOP_BUILD_EPOCH" ]; then
+    BUILD_TIME_FLAG="vinix_build_epoch=$DESKTOP_BUILD_EPOCH"
+else
+    BUILD_TIME_FLAG="vinix_build_stamp=${VINIX_BUILD_STAMP:-$(date '+%m-%d %H:%M')}"
+fi
+"$V" -no-memory-limit -os linux -arch x64 \
     -gc none -d glibc -manualfree -enable-globals -prod \
     -d ui2_headless \
-    -d "vinix_build_stamp=$BUILD_STAMP" \
+    -d "$BUILD_TIME_FLAG" \
     -path "@vlib|$UI2_MODULES|@vmodules|$SCRIPT_DIR|$SCRIPT_DIR/third_party|$SCRIPT_DIR/tools/accounts" \
     -o "$BUILD_DIR/desktop.c" "$APP_SRC"
 
@@ -209,7 +226,7 @@ echo "==> Compiling for x86_64-linux-musl..."
 "$CLANG" --target=x86_64-linux-musl -static -nostdinc -nostdlib \
     -isystem "$GCCLIB/include" -isystem "$SYSROOT/usr/include" \
     -I "$APP_SRC" -I "$BUILD_DIR/v-runtime" \
-    -D_GNU_SOURCE -O2 -fno-stack-protector -w \
+    "${DESKTOP_C_FLAGS[@]}" -O2 -fno-stack-protector -w \
     "$SYSROOT/usr/lib/crt1.o" "$SYSROOT/usr/lib/crti.o" "$GCCLIB/crtbeginT.o" \
     "$BUILD_DIR/desktop.c" "$BUILD_DIR/execinfo.c" "$BUILD_DIR/gpu-present-soft.c" \
     "$BUILD_DIR/v-runtime/segfault_handler_nix.c" \
@@ -507,6 +524,11 @@ if [ "$WITH_VENDETTA" -eq 1 ]; then
     "$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/build-support/vendetta" \
         x86_64 "$V" "$CLANG" "$SYSROOT" \
         "${VINIX_VENDETTA_CACHE:-$BUILD_DIR/vendetta-cache}" "$STAGING"
+fi
+if [ -n "${VINIX_AMD64_NATIVE_DESKTOP_RECEIPT:-}" ]; then
+    mkdir -p "$STAGING/usr/share/vinix/provenance"
+    install -m644 "$VINIX_AMD64_NATIVE_DESKTOP_RECEIPT" \
+        "$STAGING/usr/share/vinix/provenance/native-desktop.json"
 fi
 INITRAMFS_TMP="$(mktemp "$BUILD_DIR/.initramfs-desktop.tar.XXXXXX")"
 trap 'rm -f "$INITRAMFS_TMP"' EXIT

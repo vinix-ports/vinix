@@ -24,5 +24,60 @@ graceful shutdown and cleanup after a killed broker. Including the newly built
 execs `vinix-session` without opening a display. On x86-64, verdicts go to
 `/dev/com1`. A successful boot prints `SESSION SERVICES PASS`.
 
+The fixture also blocks the private service log directory to exercise actual
+spawn failure. It checks two scheduled backoffs, budget exhaustion, and the
+aggregate export without service names. Boot with the production helpers from
+the matching architecture.
+
+The desktop health check uses the production `vinix-session --desktop-health`
+command against the guest's live broker. It exercises startup, the real
+five-second polling deadline, recovery and loss of the broker. The fixture
+drives the inherited control connection with the same `take` request as the
+compositor event loop. The fixture also verifies read-only runtime-directory
+lookup when no broker exists.
+
+```sh
+VINIX_SESSION_GUEST_BIN_DIR=/path/to/built/services \
+    v -path '@vlib|@vmodules|tests/hardware-platform' run tests/session-services/run.v \
+    --arch aarch64 --kernel /path/to/vinix --state-dir /path/to/new-state
+```
+
 The macOS desktop capture at `docs/screenshots/vinix-desktop-recreated.png`
 uses the split executables and shows the real process list.
+
+## Restart budget qualification
+
+The scoped `9d3390b2c` change on `169976c93` passed the native session
+policy and journal suites, plus the standalone broker integration and heap
+checks. The policy test simulated a first spawn failure after two minutes of
+uptime. Three failed attempts exhausted a two-retry budget. A separate case
+confirmed that a service which runs for a minute recovers its budget.
+
+Production static services passed on AArch64 and x86-64 QEMU with the
+retained `e4fb8cbfc` kernels. The broker hit the actual launcher's failure
+path, logged backoffs of 100 and 200 ms and exhausted the budget on the third
+attempt. The obstruction stayed intact, and aggregate export omitted the
+service name. The normal clock service shutdown and crash cleanup also passed.
+
+The scoped patch, guest build and console logs, kernels and staged binaries
+are in `~/.local/state/vinix/section18-service-restarts/service-restarts.tar.zst`.
+The guest runner used `--failures-only` for generated media retention.
+The decoded archive matched the original bytes, paths, modes, types and links.
+Its SHA-256 is
+`289d2217790d74afa6095a39223659147d2e55d85d9a02e09b24cf9d1662af5d`.
+
+## Desktop health qualification
+
+Revision `eb7ed05a6` passed the standalone services fixture with the
+production `vinix-session` binary on AArch64 HVF and x86-64 TCG. Both
+guests checked the JSON and exit status for startup, polling, an elapsed
+five-second deadline, recovery and shutdown. The native headless session
+fixture checked that the compositor's real event-loop service poll changes
+the status from `starting` to `responsive`. The native service suite,
+including the request allocation check, and the administration dispatch
+and selector tests also passed.
+
+The source revision, tool and kernel pins, tested binaries, boot media and
+logs are in `~/.local/state/vinix/section18-desktop-health-20261202`. The
+verified sibling `.inventory.json` has SHA-256
+`9be13e636d13297089d2eacc5fa81ccef07726d1aa8233bc33ab2ac002fc13af`.

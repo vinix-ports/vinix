@@ -11,6 +11,11 @@ vinix-diagnostics show --system
 vinix-diagnostics show --session
 vinix-diagnostics show --system --current-boot
 vinix-diagnostics export --current-boot
+vinix-diagnostics follow 15 --system --current-boot
+vinix-admin diagnostics follow 15
+vinix-diagnostics kinds
+vinix-diagnostics follow 15 --current-boot --component sshd --kind service_reload_failed
+vinix-diagnostics export --current-boot --kind service_restart_exhausted
 ```
 
 `show` displays schema version 1 JSON Lines records, in journal order. Each
@@ -26,6 +31,13 @@ as seen by the supervisor. A `service_started` record means that its
 guardian was spawned, and a `service_stop_timeout` means that supervision
 escalated from termination to killing its process group.
 
+For session services, `service_restart_scheduled` gives the backoff in
+milliseconds. `service_restart_exhausted` gives the count of exits and
+spawn failures that exhausted the budget. The PID is zero when the guardian
+could not start.
+One minute of actual running time replenishes the automatic restart budget.
+An intentional stop leaves no restart event.
+
 Root's `/var/log/vinix-diagnostics` records the start of desktop boot,
 graphical manager startup failures and abnormal greeter/compositor exits.
 The boot helper observes the console entering graphics mode. It reports
@@ -35,6 +47,9 @@ existing ARM watchdog can still request a kernel thread dump on the console.
 An account's `$HOME/.vinix-diagnostics` records lifecycle events for the
 services managed by its session broker and failures of applications started
 by the compositor over its native application protocol or hosted X11 bridge.
+The compositor also records approved screen shares and changes in viewer
+control with component `screen-share`.
+[Sharing activity](remote-screen-sharing.md#review-sharing-activity)
 
 The managed OpenSSH listener reports to the system journal with component
 `sshd`. The supervisor records the listener PID after it passes its startup
@@ -96,16 +111,48 @@ both files. The journal survives boots when its backing filesystem does.
 If the directory, file, or lock is unavailable, the producer reports the
 failure locally and continues.
 
-`--current-boot` limits `show` and `export` to records with the current
+`follow SECONDS` streams private JSON Lines records appended after the
+command opens the journal. Choose a duration from 1 to 30 seconds. Each
+record is flushed to standard output as it is read, including when piped
+over SSH. The reader continues in journal order across rotation. If the
+retention limit removes its place in the stream, the command exits with an
+error on standard error. Use `show` to read previously retained records.
+The `vinix-admin` form follows the caller's default scope. Use
+`vinix-diagnostics` for explicit scope selection or boot filtering.
+
+`--current-boot` limits `show`, `follow` and `export` to records with the current
 kernel UUID. Use unfiltered commands for older or untagged records. A kernel
 without a boot UUID can still write and read untagged records. The filter
 requires a readable boot UUID.
+
+`--kind KIND` selects one event type in `show`, `follow` or `export`.
+Use `kinds` to list the accepted names. `show` and `follow` also accept
+`--component NAME` to select an exact component identifier. Each selected
+record must match every supplied filter. Journal permissions apply before
+records are read. A filter with no matches yields no private records or an
+aggregate report with an empty events array.
 
 `export` emits only a schema version and aggregate counts by event type for
 the selected scope. The output contains no times, identifiers, paths, exit
 codes or process IDs. Kernel messages, command arguments, environment
 variables, application stdout and credentials are outside the journal schema.
 Application reports come from the desktop's owned process channels.
+
+## Filter by uptime within the current boot
+
+With `--current-boot`, `show` and `export` accept an inclusive lower bound
+`--uptime-from-ms MS`, an inclusive upper bound `--uptime-to-ms MS`, or both.
+The numbers match `uptime_ms` on each record. Use up to 19 decimal digits
+for a value between `0` and `9223372036854775807`. The lower bound must be
+at most the upper bound. Equal bounds select records with that exact uptime.
+The other journal filters and scope permissions still apply. Export returns
+counts by event type for the selected interval.
+
+```sh
+vinix-diagnostics show --system --current-boot --uptime-to-ms 90000
+vinix-diagnostics export --current-boot --kind process_crash \
+    --uptime-from-ms 60000 --uptime-to-ms 120000
+```
 
 ## Inspect a process or thread
 
@@ -139,6 +186,7 @@ then samples the same task once per second for the requested 1 to 30 seconds.
 ```sh
 vinix-diagnostics observe 2471 5
 vinix-diagnostics observe 2471 --thread 2476 5
+vinix-diagnostics observe 2471 --thread 2476 5 --stack
 vinix-admin diagnostics observe 2471 5
 ```
 
@@ -148,7 +196,15 @@ object in the same format as `inspect`. Repeated sleeping samples with the
 same syscall number can help identify a wait. Normal idle tasks can also show
 that pattern.
 
-Each sample rechecks access through the original task descriptor. If a sample
+Add `--stack` to capture the user stack at each interval on kernels with
+`/proc/PID/user_stack` support. Each sample includes a `stack` object in the
+same format as the standalone `stack` command. Resolve all the stacks offline
+from the complete observation using stable executable maps and pinned ELF
+bytes. The syscall and stack are consecutive reads and the task can run between
+them. The command samples the task without pausing it.
+[Offline symbolization](user-stack-symbolization.md#resolve-a-task-observation)
+
+Each sample rechecks access through the original task descriptors. If a sample
 fails because the target exited, replaced its image, or became inaccessible,
 the command fails without printing a partial report. The samples stay out of
 the diagnostic journals and aggregate export.
@@ -404,3 +460,107 @@ The decoded archive matched the original paths, file bytes, modes, types and
 link targets. It is at
 `~/.local/state/vinix/section18-boot-identity/boot-identity.tar.zst`.
 Its SHA-256 is `d5ab9d020f562c803d00365e6ff37f944192a4ae6fc5e1f5e0cfae163ee3705e`.
+
+The combined kernel paths from `b0e1f36bf` and the installed-slot change in
+`d60707a9e` also built and passed `diagnostics` on both QEMU architectures.
+The staged source and binary digests, build logs and complete guest
+workspaces are in `combined-slot-kernels.tar.zst` beside the main archive.
+The decoded archive matched its original workspace. Its SHA-256 is
+`b5e904907db0a775a1989927ae4b1b9b853bb35c38fcccfbdbd64d2980e599af`.
+
+### Live journal qualification
+
+The scoped `c1762fe58` change on `7ec980336` passed native diagnostics and
+admin dispatch tests and static production service builds for both targets.
+AArch64 and x86-64 QEMU each passed `diagnostics` and
+`process-diagnostics` using the retained boot-identity kernels. Root received
+one new current-boot record through a pipe while `vinix-diagnostics` was
+running. UID 1000 received one new session record via `vinix-admin` and was
+denied system follow access. Both runs rejected invalid durations.
+
+Native fixtures checked an initially empty journal, an interrupted append,
+a writer holding the lock, ordered delivery across one rotation, and
+explicit failure when retention removed the cursor. The manual-free fixture
+measured at most 200 retained bytes over 100 append-and-follow samples.
+The remaining two bytes per record come from EOF markers in the pinned
+V JSON decoder.
+
+The complete final guest workspaces, scoped patch, binary digests and
+native and production build logs are in
+`~/.local/state/vinix/section18-journal-follow/journal-follow.tar.zst`.
+Its SHA-256 is `b580c55cf89accfd25ff6023cec4fe1aa6205b12b6faad090b5f4ebdba9ae8cc`.
+The decoded archive matched the original paths, bytes, modes, types and
+link targets.
+
+The service builder at `c1762fe58` also staged both static binaries with
+`SOURCE_DATE_EPOCH=1796198610` using the updated desktop build tools.
+The binaries and build logs are in `fixed-epoch-service-build.tar.zst`
+beside the guest archive. Its verified SHA-256 is
+`f7267364b1e757a0fbf714be027b61252cb15b67e68d5b613281831d475ff6e2`.
+
+### Stack observation qualification
+
+The scoped `8891ae377` change on `015db9b2e` passed the native diagnostics
+suite, six AddressSanitizer and UndefinedBehaviorSanitizer inspection tests
+and both static production builds. The fixtures retained an initial
+double-free witness and verified the corrected cleanup with the sanitizers.
+
+AArch64 and x86-64 QEMU each passed the `diagnostics` and
+`process-diagnostics` scenarios against the retained boot-identity kernels.
+Both guests compared consecutive samples from a blocked process and a
+separate thread to their kernel frame lists. They also checked that
+observations without `--stack` omitted frames, a foreign UID was denied,
+and revoking dumpability during an authorized observation left stdout empty.
+The diagnostics aggregate export matched before and after the samples.
+
+The source patch, binaries, sanitizer and production logs, and final guest
+workspaces are in
+`~/.local/state/vinix/section18-observe-stacks/observe-stacks.tar.zst`.
+The decoded archive matched the retained paths, bytes, modes, types and
+link targets. Its SHA-256 is
+`16b7cffdfa366799a7b3d6134a911ac733d1faecb5580b897c8b39412701e957`.
+
+Both scenarios also passed on the paired live IPv4 profile kernels from
+`e4fb8cbfc` with the updated admin command table. The kernel patch, table,
+digests and complete guest workspaces are in `ipv4-kernel-integration.tar.zst`
+beside the original archive. Its verified SHA-256 is
+`d3b0242f81aeaa1c931747f84b4cd96145cf9e34dbedbddce63082d0394048a9`.
+
+### Journal filter qualification
+
+The scoped `57c894dec` change on `93894a9f3` passed the native journal and
+diagnostics suites, the manual-free heap check and static production builds
+for both architectures. The journal fixtures checked that kind selection
+still drains matching records in order across rotation.
+
+AArch64 and x86-64 QEMU verified exact component and kind matching against
+current and previous boot records. During a follow, the fixture appended
+records that matched only one filter and one record that matched both.
+Only the last record reached the pipe. Export retained the same aggregate
+JSON schema, and UID 1000 could filter its session journal while system
+access was denied.
+
+The scoped patch, binaries, guest build and serial logs and host checks
+are in `~/.local/state/vinix/section18-journal-filters/journal-filters.tar.zst`.
+The guest runner retained generated media only on failure.
+The decoded archive matched all retained paths, bytes, modes, types and
+link targets. Its SHA-256 is
+`1294a33c6ab0799ddc8e5975b1f5af4215fa922f5113560372b7246c3c9f5652`.
+
+### Uptime window qualification
+
+Revision `49a456ef6` passed the diagnostics scenario on AArch64 HVF and
+x86-64 TCG with the retained `e4fb8cbfc` kernels. Both guests verified the
+inclusive endpoints, excluded previous and untagged boot records at the
+same uptimes, and matched the aggregate JSON exactly. UID 1000 selected a
+single timestamp in its own session and was denied system journal access
+for both commands. The guests rejected malformed, repeated and reversed
+bounds, bounds without `--current-boot`, and bounds on `follow`.
+
+The native diagnostic suites and manual-free journal heap checks passed.
+The workspace also retains an initial AArch64 run that stopped at the
+fixture's boot UUID check with an older kernel. The source patch, guest
+binaries, kernel pins and logs are in
+`~/.local/state/vinix/section18-diagnostics-uptime.D1KA3j`. Its verified
+sibling `.inventory.json` has SHA-256
+`4458e66edb958409fafd3cb01a03d30b6c9f0e9071a3a1d570ad1e38f71643d1`.

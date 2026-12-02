@@ -39,6 +39,9 @@ The latest release has a bootable desktop image for each architecture:
 
 Older and nightly images are at https://github.com/vlang/vinix/releases.
 
+The Google Pixel 6a has an experimental RAM boot image with a software
+framebuffer console. [Build and test the Pixel 6a image](apple-boot/README.md#google-pixel-6a-bluejay).
+
 For a quick amd64 desktop session, QEMU's default PC, keyboard and PS/2 mouse
 work with:
 
@@ -379,6 +382,9 @@ persistent home is missing either tree or belongs to another image generation,
 the helper automatically builds the coherent copy in
 `/usr/share/vinix/desktop-dev`. Pass both `--source=DIR` and `--modules=DIR` to
 deliberately build a different source generation.
+
+Kernel patches for supported hooks can also be applied and rolled back from
+the running system. See [kernel live patches](docs/kernel-livepatch.md).
 
 The runner shares its own checkout by default. Set
 `VINIX_QEMU_HOST_SOURCE=/path/to/vinix` to select another checkout, or set it

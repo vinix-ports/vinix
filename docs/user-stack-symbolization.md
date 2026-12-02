@@ -1,7 +1,8 @@
 # Symbolize a user stack offline
 
-`vinix-stack-symbolize` combines a private `vinix-diagnostics stack` report
-with the corresponding `/proc/PID/maps` file and exact ELF objects. Run it on
+`vinix-stack-symbolize` combines a private `vinix-diagnostics stack` or
+`vinix-diagnostics observe --stack` report with the corresponding
+`/proc/PID/maps` file and exact ELF objects. Run it on
 a trusted macOS or Linux workstation with the V compiler. It reads evidence
 files and writes a private JSON report to standard output. [Collect a stack sample](system-diagnostics.md#sample-a-user-stack)
 
@@ -63,6 +64,38 @@ address to handle position-independent binaries. It reads nonempty function
 ranges from the ELF's symbol tables. Build with function symbols for the
 best coverage.
 
+## Resolve a task observation
+
+Capture maps around the full observation and use a single observation only
+when the task's executable mappings stayed stable throughout the interval.
+Matching endpoint snapshots cannot establish whether a mapping changed and
+then returned to its original state. A blocked task with stable mappings is
+a suitable target.
+
+```sh
+umask 077
+cat "/proc/$pid/maps" > maps.before
+vinix-diagnostics observe "$pid" 5 --stack > observation.json
+cat "/proc/$pid/maps" > maps
+cmp maps.before maps && sha256sum observation.json maps application.elf
+```
+
+On the workstation, pass the digest of the complete observation and the
+same map and ELF pins used for a standalone capture.
+
+```sh
+/tmp/vinix-stack-symbolize --observation observation.json "$OBSERVATION_SHA256" \
+  maps "$MAPS_SHA256" /opt/work/application application.elf "$ELF_SHA256" \
+  > symbolized-observation.json
+```
+
+The version 1 report includes `pid`, `tid`, `observation_sha256`,
+`maps_sha256` and `samples`. Each sample preserves the recorded `elapsed_ms`,
+stack `status` and frame order. `running` and `unavailable` carry empty frame
+arrays. The tool accepts a report of up to 32 KiB with 2 to 31 ordered samples
+of the same task, each with a stack of up to 16 addresses. Add
+`--source-lines` to resolve source locations across the observation.
+
 ## Resolve source lines
 
 Compile with debug information and retain the original ELF. Add
@@ -104,8 +137,9 @@ v -path '@vlib|@vmodules|tests/hardware-platform' run \
 Use `x86_64` with the matching kernel for the x86-64 fixture. The guest runner
 requires a kernel with user-stack sampling and the hardware test cross
 toolchain for the selected target. It builds a PIE with frame pointers,
-captures maps around a real pipe-blocked stack sample, and checks the
-function name and refusal of changed evidence digests.
+captures stable maps around a real pipe-blocked stack and a two-sample
+observation, and checks function names, source lines and changed digest
+refusals.
 [Hardware test setup](../tests/hardware-platform/README.md)
 
 Revision `0274e296a` passed on AArch64 HVF and x86-64 TCG. Each guest
@@ -144,3 +178,25 @@ It includes the captured stacks, pinned fixture ELFs, transcripts,
 LLVM results, source patch and compiler and kernel pins. The complete
 manifest verified with SHA-256
 `99dfdd5dcfe61c58e0831ba007515e0d115cf74e58225cddf954df60a5f1e5b6`.
+
+### Task observation qualification
+
+Revision `604e01c67` passed on QEMU 11.1.3 with AArch64 HVF and x86-64 TCG.
+The production collector captured two samples of the same pipe-blocked PIE
+task in each guest. The offline report preserved the elapsed times and task
+identity. Both samples matched the standalone capture's frame order,
+functions and DWARF 5 or 4 source locations. Changed observation, stack,
+maps and ELF digests were refused. Reversing the option order returned the
+same observation report, and the older AArch64 standalone invocation
+produced byte-identical output against the same new capture.
+
+Both native V test files passed with AddressSanitizer and
+UndefinedBehaviorSanitizer. The added cases cover sample and frame bounds,
+task identity, missing stacks, elapsed times and unordered or repeated
+source lookup addresses.
+
+The runtime captures, compiled fixture and tool binaries, serial traces,
+input pins and check logs are retained in
+`~/.local/state/vinix/section18-stack-observation-20261202`. The verified
+sibling `.inventory.json` has SHA-256
+`b50aa7468872544152fb49f495a718bfe7f70b10b0cbe936c25a1b916faf8ba7`.

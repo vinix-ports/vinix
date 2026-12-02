@@ -896,8 +896,10 @@ bytes with cumulative totals and rates. Export writes a diagnostic report to
 the user's home directory through a synced temporary file.
 
 **Groups** summarizes the current process snapshot by full cgroup path. Each
-row shows member count and the members' cumulative CPU time, GPU time and
-resident memory. The view reports skipped processes and leaves GPU time
+row shows process counts, cumulative CPU and GPU time, and memory usage. A
+verified group can display hierarchical charged memory and physical disk
+totals, plus the current memory pressure level and cumulative CPU and disk
+throttle events. The view reports skipped processes and leaves GPU time
 unavailable when a member lacks a GPU counter.
 [Activity Monitor group verification](../tests/activity-monitor/README.md#groups)
 
@@ -1207,6 +1209,19 @@ it over another shortcut changes the desktop order and writes that order to
 `/root/.vinix-shortcut-order`. The persisted file stores stable application
 process names, so adding another application does not renumber an existing
 layout.
+
+## Phone layout
+
+On tall, narrow displays the desktop opens to a portrait home screen with a
+clock, a centered grid of installed apps and a bottom bar with Start, Show
+Desktop and Windows. Start opens to the app catalog in a single column. New
+windows fit above the bar, and the default theme gives their title-bar buttons
+larger hit targets.
+
+The portrait layout uses the framebuffer dimensions. At the Pixel 6a's
+1080 × 2400 pixels, automatic scaling selects 200%. The Display scale setting
+can also be set explicitly. See the [Bluejay QEMU capture](../apple-boot/README.md#desktop-capture)
+for the framebuffer test.
 
 ## Wallpapers
 

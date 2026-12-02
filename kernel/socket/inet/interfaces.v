@@ -12,6 +12,7 @@ import usercopy
 
 pub const arphrd_ether = u16(1)
 pub const arphrd_loopback = u16(772)
+pub const iff_lower_up = u32(0x10000)
 
 // IFF_UP | IFF_LOOPBACK | IFF_RUNNING | IFF_LOWER_UP
 const lo_flags = u32(0x10049)
@@ -103,7 +104,7 @@ pub fn interfaces() []Interface {
 			index:       2
 			name:        'eth0'
 			kind:        arphrd_ether
-			flags:       if carrier() { ether_flags } else { ether_flags & ~u32(0x10040) }
+			flags:       if carrier() { ether_flags } else { ether_flags & ~(iff_lower_up | u32(0x40)) }
 			mtu:         mtu
 			txqlen:      1000
 			mac:         mac
@@ -162,7 +163,7 @@ pub fn is_interface_ioctl(request u64) bool {
 	return match request {
 		siocgifname, siocgifconf, siocgifflags, siocgifaddr, siocgifbrdaddr, siocgifnetmask,
 		siocgifmetric, siocgifmtu, siocgifhwaddr, siocgifindex, siocgiftxqlen, siocgifmap,
-		siocgipv4gateway, siocsipv4gateway {
+		siocgipv4gateway, siocsipv4gateway, siocsipv4profile {
 			true
 		}
 		else {
@@ -245,7 +246,7 @@ fn interface_list_ioctl(argp voidptr) ?int {
 // The SIOCGIF* queries ifconfig, `ip` and the C library's if_nametoindex ask
 // about one interface, named in the ifreq (or, for SIOCGIFNAME, numbered).
 pub fn interface_ioctl(request u64, argp voidptr) ?int {
-	if request == siocgipv4gateway || request == siocsipv4gateway {
+	if request in [siocgipv4gateway, siocsipv4gateway, siocsipv4profile]! {
 		return ipv4_gateway_ioctl(request, argp)
 	}
 	if request == siocgifconf {

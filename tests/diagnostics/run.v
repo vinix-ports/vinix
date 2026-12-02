@@ -7,7 +7,9 @@ import os
 fn main() {
 	mut binaries := []hwhost.RootBinary{}
 	mut files := []hwhost.RootFile{}
-	mut required := ['HWTEST START diagnostics', 'HWTEST PASS diagnostics']
+	mut required := ['HWTEST START diagnostics', 'HWTEST DIAGNOSTICS FOLLOW PASS', 'HWTEST DIAGNOSTICS FILTER PASS',
+		'HWTEST DIAGNOSTICS UPTIME PASS',
+		'HWTEST PASS diagnostics']
 	if fixture := os.getenv_opt('VINIX_APP_DIAGNOSTICS_BINARY') {
 		binaries << hwhost.RootBinary{source: fixture, path: 'usr/bin/vinix-app-diagnostics-fixture'}
 		files << hwhost.RootFile{path: 'etc/passwd', text: 'root:x:0:0:root:/root:/bin/sh\nordinary:x:1000:1000:Ordinary:/home/ordinary:/bin/sh\n'}
@@ -39,7 +41,8 @@ fn main() {
 			name:     'process-diagnostics'
 			about:    'UID-scoped task snapshots, stacks, failures and retained crash stacks with aggregate journal privacy'
 			arches:   ['aarch64', 'x86_64']
-			required: ['HWTEST START process-diagnostics', 'HWTEST CRASH STACK PASS', 'HWTEST PASS process-diagnostics']
+		required: ['HWTEST START process-diagnostics', 'HWTEST OBSERVE STACK PASS',
+			'HWTEST CRASH STACK PASS', 'HWTEST PASS process-diagnostics']
 			ending:   .poweroff
 			timeout:  60
 		}]

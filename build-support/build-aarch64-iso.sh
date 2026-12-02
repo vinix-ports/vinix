@@ -59,11 +59,14 @@ if [ -n "${VINIX_LIMINE_DIR:-}" ]; then
     BOOTAA64="${VINIX_AARCH64_ISO_EFI:-$LIMINE_DIR/BOOTAA64.EFI}"
     LIMINE_LABEL='(aarch64, UEFI)'
 else
+    LIMINE_ARCHIVE="$(limine_binary_archive "$BUILD_DIR/limine")"
     LIMINE_DIR="$(limine_binary_dir "$BUILD_DIR/limine")"
     BOOTAA64="${VINIX_AARCH64_ISO_EFI:-}"
+    LIMINE_PATCH=""
     if [ -z "$BOOTAA64" ]; then
         "$SCRIPT_DIR/scripts/build-limine-aarch64.sh" >&2
         BOOTAA64="$SCRIPT_DIR/boot-image/limine-bin/BOOTAA64.EFI"
+        LIMINE_PATCH="$SCRIPT_DIR/build-support/limine/$LIMINE_BINARY_VERSION-vinix-base-revision-2.patch"
     fi
     LIMINE_LABEL="Limine $LIMINE_BINARY_VERSION (aarch64, UEFI)"
 fi
@@ -84,6 +87,11 @@ install -m644 "$LIMINE_DIR/limine-uefi-cd.bin" "$ISO_ROOT/boot/limine-uefi-cd.bi
 install -m644 "$BOOTAA64" "$ISO_ROOT/EFI/BOOT/BOOTAA64.EFI"
 "$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/build-support/isoboot/main.v" \
     "$ISO_ROOT" "$ISO_ROOT/EFI/BOOT/BOOTAA64.EFI" '' '' '' "$IMAGE_ID_DIR"
+if [ -z "${VINIX_LIMINE_DIR:-}" ]; then
+    "$SCRIPT_DIR/build-support/run-v-tool.sh" "$SCRIPT_DIR/build-support/limine-provenance.v" \
+        "$ISO_ROOT" aarch64 "$LIMINE_BINARY_VERSION" "$LIMINE_ARCHIVE" \
+        "$LIMINE_BINARY_SHA256" "$LIMINE_SOURCE_SHA256" "$LIMINE_DIR" "$LIMINE_PATCH"
+fi
 # Ship the image gzip-compressed, as Ubuntu, Debian and Arch ship their
 # initramfs compressed: the bootloader reads about a third of the bytes and the
 # kernel inflates them (kernel/initramfs/gzip.v). The header's comment field

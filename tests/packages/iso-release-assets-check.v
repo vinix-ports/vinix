@@ -749,7 +749,8 @@ fn prepare_driver(repository string, root string) ! {
 	tar_code, tar_log := command(os.find_abs_path_of_executable('tar')!,
 		['-C', root + '/fixture-sdk', '-cf', root + '/fixture-initramfs.tar', '.'], root, os.environ())
 	if tar_code != 0 { return error('cannot create release SDK fixture\n' + tar_log) }
-	for path in ['tools', 'build-support/tarstream', 'build-support/tarcore', 'build-support/apkprovenance']! {
+	for path in ['tools', 'build-support/tarstream', 'build-support/tarcore', 'build-support/apkprovenance',
+		'build-support/limineprovenance', 'build-support/nativedesktopprovenance']! {
 		os.symlink(repository + '/' + path, root + '/' + path)!
 	}
 	for path in ['kernel/get-deps', 'build-support/human-size', 'fake-bin/gh', 'fake-bin/xorriso',
