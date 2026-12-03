@@ -358,6 +358,10 @@ fn stage_browser_source(vox string, work string, packaged bool) !string {
 			stage_jsc_module(vox + '/' + name, entry + '/' + name)!
 			continue
 		}
+		if packaged && name == 'chromium' {
+			stage_chromium(vox + '/chromium', entry + '/chromium')!
+			continue
+		}
 		os.symlink(vox + '/' + name, entry + '/' + name)!
 	}
 	os.symlink(work + '/modules/processmetrics', entry + '/processmetrics')!
@@ -444,6 +448,25 @@ fn stage_jsc_module(source string, destination string) ! {
 		} else {
 			os.symlink(source + '/' + name, destination + '/' + name)!
 		}
+	}
+}
+
+fn stage_chromium(source string, destination string) ! {
+	os.mkdir_all(destination)!
+	for name in os.ls(source)! {
+		if name != 'msaa_tiles.v' {
+			os.symlink(source + '/' + name, destination + '/' + name)!
+			continue
+		}
+		contents := os.read_file(source + '/' + name)!
+		marker := '\t\t\tclip := replaced_image_gpu_clip_data(command, rect, painting.CornerRadii{}, -1)\n' +
+			'\t\t\tif !canvas.document_image_clip_requires_msaa(canvas.Rect.xywh(clip[0], clip[1], clip[2], clip[3]),\n' +
+			'\t\t\t\t[canvas.Point{clip[4], clip[5]}, canvas.Point{clip[6], clip[7]},\n' +
+			'\t\t\t\tcanvas.Point{clip[8], clip[9]}, canvas.Point{clip[10], clip[11]}]!) { return none }\n'
+		if contents.count(marker) != 1 { return error('unsupported Chromium GPU image clipping') }
+		// The Vinix renderer uses software replay. GPU tile selection needs a newer canvas API.
+		os.write_file(destination + '/' + name, contents.replace(marker,
+			'\t\t\t$if !ui2_headless ? {\n' + marker + '\t\t\t}\n'))!
 	}
 }
 
