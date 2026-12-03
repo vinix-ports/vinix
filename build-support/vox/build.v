@@ -212,8 +212,8 @@ fn build() ! {
 		run([v, '-memory-limit', '10G', '-os', 'linux', '-arch', varch, '-gc', 'none', '-d',
 			'no_segfault_handler', '-d', 'no_backtrace', '-o', work + '/trace-launch.c',
 			repo + '/tests/vox/trace-launch.v'])!
-		run([llvm + '/clang', ...flags, '-static', '-fuse-ld=lld', work + '/trace-launch.c', '-lm',
-			'-lpthread', '-o', work + '/trace-launcher'])!
+		run([llvm + '/clang', ...flags, '-static', '-fuse-ld=lld', work + '/trace-launch.c',
+			...process_runtime_sources(os.dir(os.real_path(v))), '-lm', '-lpthread', '-o', work + '/trace-launcher'])!
 		return
 	}
 	modules := work + '/modules'
@@ -684,10 +684,15 @@ fn stage_font_metrics(repo string, output string) ! {
 		'pub fn native_text_ascent(size int, bold bool, mono bool) int { return native_text_metrics(size, bold, mono).ascent }\n')!
 }
 
+fn process_runtime_sources(vroot string) []string {
+	return ['execute_capture_nix.c', 'posix_spawn_nix.c']
+		.map(vroot + '/vlib/os/' + it).filter(os.is_file(it))
+}
+
 fn extras(repo string, vox string, work string, sysroot string, v string, sdk string, arch string, varch string) ! {
 	llvm := llvm_bin()
 	vroot := os.dir(os.real_path(v))
-	process_runtime := vroot + '/vlib/os/execute_capture_nix.c'
+	process_runtime := process_runtime_sources(vroot)
 	base := ['--target=${arch}-linux-musl', '--sysroot=' + sdk, '--gcc-install-dir=' + gcc_dir(sdk, arch)!,
 		'-I' + sysroot + '/usr/include', '-I' + vroot + '/thirdparty/stb_image',
 		'-I' + vroot + '/thirdparty/fontstash', '-D_GNU_SOURCE',
@@ -697,12 +702,12 @@ fn extras(repo string, vox string, work string, sysroot string, v string, sdk st
 	run([v, '-memory-limit', '10G', '-os', 'linux', '-arch', varch, '-gc', 'none', '-d',
 		'no_backtrace', '-d', 'no_segfault_handler', '-o', work + '/guest.c',
 		repo + '/tests/vox/guest.v'])!
-	run([llvm + '/clang', ...base, '-static', '-fuse-ld=lld', '-O1', work + '/guest.c', process_runtime, '-lm',
+	run([llvm + '/clang', ...base, '-static', '-fuse-ld=lld', '-O1', work + '/guest.c', ...process_runtime, '-lm',
 		'-lpthread', '-o', work + '/init'])!
 	run([v, '-memory-limit', '10G', '-os', 'linux', '-arch', varch, '-gc', 'none', '-d',
 		'no_backtrace', '-d', 'no_segfault_handler', '-o', work + '/launcher.c',
 		repo + '/build-support/vox/run.v'])!
-	run([llvm + '/clang', ...base, '-static', '-fuse-ld=lld', '-O1', work + '/launcher.c', process_runtime, '-lm',
+	run([llvm + '/clang', ...base, '-static', '-fuse-ld=lld', '-O1', work + '/launcher.c', ...process_runtime, '-lm',
 		'-lpthread', '-o', work + '/launcher'])!
 	if os.args.len > 1 && os.args[1] == 'checks' {
 		compiler := stage_prealloc(v, vox, work)!
@@ -712,7 +717,7 @@ fn extras(repo string, vox string, work string, sysroot string, v string, sdk st
 			work + '/modules|@vlib|@vmodules', '-o', work + '/native-tests.c',
 			repo + '/tests/vox/host/host_test.v'])!
 		run([llvm + '/clang', ...base, '-static', '-fuse-ld=lld', '-O1', work + '/native-tests.c',
-			work + '/stbi.o', process_runtime, vroot + '/vlib/fontstash/fontstash_impl.c',
+			work + '/stbi.o', ...process_runtime, vroot + '/vlib/fontstash/fontstash_impl.c',
 			'-lm', '-lpthread', '-o', work + '/native-tests'])!
 	}
 }
@@ -764,16 +769,15 @@ fn native(repo string, work string, sysroot string, sdk string, arch string, var
 		work + '/execinfo.c', '--arch', varch])!
 	run([llvm + '/clang', ...common, '-O1', '-c', work + '/execinfo.c', '-o',
 		work + '/execinfo.o'])!
-	run([llvm + '/clang', ...common, '-O1', '-c', vroot + '/vlib/os/execute_capture_nix.c',
-		'-o', work + '/execute_capture.o'])!
 	println('Linking Vox')
-	mut runtime_sources := [vroot + '/vlib/fontstash/fontstash_impl.c']
+	mut runtime_sources := process_runtime_sources(vroot)
+	runtime_sources << vroot + '/vlib/fontstash/fontstash_impl.c'
 	brotli_msan := vroot + '/vlib/compress/brotli/brotli_msan.c'
 	if os.is_file(brotli_msan) { runtime_sources << brotli_msan }
 	println(run([llvm + '/clang', ...common, '-fuse-ld=lld', '-Wl,--gc-sections',
 		'-Wl,--error-limit=0', '-Wl,-rpath-link,' + sysroot + '/usr/lib',
 		'-Wl,-rpath-link,' + sysroot + '/lib', work + '/vox.o', work + '/execinfo.o',
-		work + '/execute_capture.o', work + '/stbi.o', ...runtime_sources,
+		work + '/stbi.o', ...runtime_sources,
 		'-L' + graphics + '/lib', '-Wl,-rpath-link,' + graphics + '/lib', '-lEGL', '-lGLESv2',
 		'-L' + sysroot + '/usr/lib', '-L' + sysroot + '/lib', '-lharfbuzz', '-lfontconfig', '-lfreetype',
 		'-licuuc', '-licui18n', '-lglib-2.0', '-lgobject-2.0', jsc_library,
