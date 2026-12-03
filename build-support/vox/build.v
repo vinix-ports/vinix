@@ -100,11 +100,17 @@ fn build() ! {
 	state := if arch == 'aarch64' { 'vinix-vox' } else { 'vinix-vox-amd64' }
 	work := os.getenv_opt('VINIX_VOX_STATE') or { os.home_dir() + '/.local/state/' + state }
 	v := os.getenv_opt('V_BIN') or { os.find_abs_path_of_executable('v')! }
-	sysroot := work + '/sysroot'
+	packaged := os.getenv('VINIX_VOX_PACKAGE_SDK') == '1'
 	sdk_name := if arch == 'aarch64' { 'aarch64' } else { 'amd64' }
 	sdk := os.getenv_opt('VINIX_VOX_SYSROOT') or { repo + '/build-${sdk_name}-userland/staging' }
+	sysroot := if packaged { sdk } else { work + '/sysroot' }
+	ui2 := os.real_path(os.getenv_opt('VINIX_UI2_SOURCE') or { repo + '/../ui2' })
+	if packaged && os.args.len > 1 && os.args[1] in ['prepare', 'javascriptcore', 'runtime', 'glvnd'] {
+		return error('the packaged Vox build takes its libraries from the Vinix SDK')
+	}
 	apk_base := 'https://dl-cdn.alpinelinux.org/alpine/v3.22'
-	for path in [work, sysroot, work + '/downloads', work + '/modules'] { os.mkdir_all(path)! }
+	for path in [work, work + '/downloads', work + '/modules'] { os.mkdir_all(path)! }
+	if !packaged { os.mkdir_all(sysroot)! }
 	if os.args.len > 1 && os.args[1] == 'prepare' {
 		mut indexes := []alpinecore.Index{}
 		for repository in ['main', 'community'] {
@@ -172,14 +178,14 @@ fn build() ! {
 	if os.args.len > 1 && os.args[1] == 'native' {
 		generation := os.read_file(work + '/vox.c.source-revision') or { '' }
 		if os.exists(work + '/vox.source-revision') { os.rm(work + '/vox.source-revision')! }
-		native(repo, work, sysroot, sdk, arch, varch, v)!
+		native(repo, work, sysroot, sdk, arch, varch, v, packaged)!
 		if generation != '' && generation == source_revision(vox)! {
 			os.write_file(work + '/vox.source-revision', generation)!
 		}
 		return
 	}
 	if os.args.len > 1 && os.args[1] == 'package' {
-		publish_package(repo, vox, work, sdk, arch)!
+		publish_package(repo, vox, work, sdk, arch, ui2, packaged)!
 		return
 	}
 	if os.args.len > 1 && os.args[1] == 'finish-source' {
@@ -211,13 +217,14 @@ fn build() ! {
 		return
 	}
 	modules := work + '/modules'
-	run([repo + '/desktop/tools/stage_ui2', modules + '/ui2', repo + '/../ui2',
+	run(['env', 'V=${v}', 'VFLAGS=${os.getenv("VFLAGS")} -path ${repo}/tests/linuxkpi|@vlib|@vmodules',
+		repo + '/desktop/tools/stage_ui2', modules + '/ui2', ui2,
 		repo + '/desktop/tools/ui2_vinix_backend.v'])!
 	backend := modules + '/ui2/ui/vinix_headless_backend.v'
 	os.write_file(backend, os.read_file(repo + '/desktop/tools/ui2_vinix_backend.v')!
 		.replace('usize', 'uint').replace('&data.data[done]', '&data[done]'))!
 	control := modules + '/ui2/ui/control_state.c.v'
-	control_text := os.read_file(repo + '/../ui2/ui/control_state.c.v')!
+	control_text := os.read_file(ui2 + '/ui/control_state.c.v')!
 	if os.is_link(control) { os.rm(control)! }
 	os.write_file(control, control_text.replace('$else $if macos {', '$else $if macos && !ui2_headless ? {')
 		.replace('$else $if windows {', '$else $if windows && !ui2_headless ? {'))!
@@ -231,7 +238,7 @@ fn build() ! {
 			modules + '|@vlib|@vmodules', 'test', repo + '/tests/vox/host/host_test.v'])!)
 		return
 	}
-	entry := stage_browser_source(vox, work)!
+	entry := stage_browser_source(vox, work, packaged)!
 	if os.exists(work + '/vox.c.source-revision') { os.rm(work + '/vox.c.source-revision')! }
 	revision := source_revision(vox)!
 	os.setenv('V_MACOS_V3_NO_FALLBACK', '1', true)
@@ -239,6 +246,11 @@ fn build() ! {
 	// copy of the browser graph so both stages fit the process-tree limit.
 	os.setenv('V_CHECK_INSTANCES_IN_BUILD', '0', true)
 	if os.getenv('VJOBS') == '' { os.setenv('VJOBS', '2', true) }
+	if packaged {
+		os.unsetenv('PKG_CONFIG_PATH')
+		os.setenv('PKG_CONFIG_SYSROOT_DIR', sdk, true)
+		os.setenv('PKG_CONFIG_LIBDIR', sdk + '/usr/lib/pkgconfig:' + sdk + '/usr/share/pkgconfig', true)
+	}
 	println(run_in(os.dir(compiler), [compiler, '-b', 'c', '-memory-limit', '10G',
 		'-enable-globals', '-os', 'linux', '-arch', varch, '-gc', 'none', '-prealloc', '-w',
 		'-d', 'vox_packaged_adblock_assets', '-d', 'vox_packaged_intl_data',
@@ -255,7 +267,12 @@ fn llvm_bin() string {
 }
 
 fn gcc_dir(sdk string, arch string) !string {
-	directory := '${sdk}/usr/lib/gcc/${arch}-alpine-linux-musl'
+	base := '${sdk}/usr/lib/gcc'
+	directory := if os.is_dir('${base}/${arch}-linux-musl') {
+		'${base}/${arch}-linux-musl'
+	} else {
+		'${base}/${arch}-alpine-linux-musl'
+	}
 	mut versions := os.ls(directory)!
 	versions.sort()
 	if versions.len == 0 { return error('missing GCC runtime in ${directory}') }
@@ -263,10 +280,19 @@ fn gcc_dir(sdk string, arch string) !string {
 }
 
 fn source_revision(vox string) !string {
+	if revision := os.getenv_opt('VINIX_VOX_SOURCE_REVISION') {
+		if revision.len != 40 || !revision.bytes().all(it.is_hex_digit() && it !in [`A`, `B`, `C`, `D`, `E`, `F`]) {
+			return error('invalid pinned Vox source revision')
+		}
+		if !os.exists(vox + '/.git') { return revision }
+		actual := run(['git', '-C', vox, 'rev-parse', '--verify', 'HEAD'])!.trim_space()
+		if actual != revision { return error('Vox checkout does not match the pinned source revision') }
+		return actual
+	}
 	return run(['git', '-C', vox, 'rev-parse', '--verify', 'HEAD'])!.trim_space()
 }
 
-fn publish_package(repo string, vox string, work string, sdk string, arch string) ! {
+fn publish_package(repo string, vox string, work string, sdk string, arch string, ui2 string, packaged bool) ! {
 	revision := source_revision(vox)!
 	if (os.read_file(work + '/vox.source-revision') or { '' }) != revision {
 		return error('run the full and native Vox builds before packaging ${revision}')
@@ -280,7 +306,8 @@ fn publish_package(repo string, vox string, work string, sdk string, arch string
 		if !published { os.rmdir_all(staging) or {} }
 		if os.is_link(link) { os.rm(link) or {} }
 	}
-	voxruntime.package(repo, vox, work, sdk, arch, staging)!
+	fonts := if packaged { ui2 + '/assets/fonts' } else { repo + '/third_party/ui2/assets/fonts' }
+	voxruntime.package(repo, vox, work, sdk, arch, staging, fonts, packaged)!
 	os.write_file(staging + '/usr/libexec/vinix-vox/source-revision', revision + '\n')!
 	digest := sha256.sum(os.read_bytes(staging + '/usr/libexec/vinix-vox/root/usr/bin/vox')!).hex()
 	os.write_file(staging + '/usr/libexec/vinix-vox/browser-sha256', digest + '\n')!
@@ -321,12 +348,16 @@ fn finish_browser_source(vox string, entry string, work string) ! {
 	println('Generated ' + work + '/vox.c')
 }
 
-fn stage_browser_source(vox string, work string) !string {
+fn stage_browser_source(vox string, work string, packaged bool) !string {
 	entry := work + '/browser-source'
 	if os.exists(entry) { os.rmdir_all(entry)! }
 	os.mkdir_all(entry + '/browserapp')!
 	for name in os.ls(vox)! {
 		if name in ['browserapp', 'native', 'layout', 'paint', 'processmetrics', 'main.v', '.git'] { continue }
+		if packaged && name in ['browserjs', 'adblock'] {
+			stage_jsc_module(vox + '/' + name, entry + '/' + name)!
+			continue
+		}
 		os.symlink(vox + '/' + name, entry + '/' + name)!
 	}
 	os.symlink(work + '/modules/processmetrics', entry + '/processmetrics')!
@@ -400,6 +431,20 @@ fn stage_browser_source(vox string, work string) !string {
 	os.write_file(entry + '/browserapp/browser_chrome_portable.v', patched)!
 	stage_paint(vox, entry)!
 	return entry
+}
+
+fn stage_jsc_module(source string, destination string) ! {
+	os.mkdir_all(destination)!
+	for name in os.ls(source)! {
+		if name in ['runtime_jsc.c.v', 'engine_jsc.c.v'] {
+			contents := os.read_file(source + '/' + name)!
+			marker := '#pkgconfig javascriptcoregtk-4.1'
+			if contents.count(marker) != 1 { return error('unsupported JavaScriptCore binding in ${name}') }
+			os.write_file(destination + '/' + name, contents.replace(marker, '#pkgconfig javascriptcoreglib-1.0.0'))!
+		} else {
+			os.symlink(source + '/' + name, destination + '/' + name)!
+		}
+	}
 }
 
 fn stage_paint(vox string, entry string) ! {
@@ -649,17 +694,20 @@ fn extras(repo string, vox string, work string, sysroot string, v string, sdk st
 	}
 }
 
-fn native(repo string, work string, sysroot string, sdk string, arch string, varch string, v string) ! {
+fn native(repo string, work string, sysroot string, sdk string, arch string, varch string, v string, packaged bool) ! {
 	llvm := llvm_bin()
 	gcc := gcc_dir(sdk, arch)!
 	vroot := os.dir(os.real_path(v))
 	os.mkdir_all(work + '/include')!
 	os.write_file(work + '/include/execinfo.h', '#pragma once\nint backtrace(void **, int);\nchar **backtrace_symbols(void *const *, int);\nvoid backtrace_symbols_fd(void *const *, int, int);\n')!
+	graphics := if packaged { sysroot + '/usr' } else { work + '/glvnd/usr' }
+	jsc_include := if packaged { '' } else { '/webkitgtk-4.1' }
+	jsc_library := if packaged { '-ljavascriptcoreglib-1.0.0' } else { '-ljavascriptcoregtk-4.1' }
 	common := ['--target=${arch}-linux-musl', '--sysroot=' + sdk, '--gcc-install-dir=' + gcc,
 		'-I' + work + '/include', '-I' + sysroot + '/usr/include',
 		'-I' + sysroot + '/usr/include/harfbuzz', '-I' + sysroot + '/usr/include/freetype2',
 		'-I' + sysroot + '/usr/include/glib-2.0', '-I' + sysroot + '/usr/lib/glib-2.0/include',
-		'-I' + sysroot + '/usr/include/webkitgtk-4.1', '-I' + work + '/glvnd/usr/include',
+		'-I' + sysroot + '/usr/include' + jsc_include, '-I' + graphics + '/include',
 		'-DEGL_NO_PLATFORM_SPECIFIC_TYPES', '-I' + vroot + '/thirdparty/stb_image',
 		'-I' + vroot + '/thirdparty/fontstash',
 		'-D_GNU_SOURCE', '-D__vinix__',
@@ -696,7 +744,6 @@ fn native(repo string, work string, sysroot string, sdk string, arch string, var
 	run([llvm + '/clang', ...common, '-O1', '-c', vroot + '/vlib/os/execute_capture_nix.c',
 		'-o', work + '/execute_capture.o'])!
 	println('Linking Vox')
-	graphics := work + '/glvnd/usr/lib'
 	mut runtime_sources := [vroot + '/vlib/fontstash/fontstash_impl.c']
 	brotli_msan := vroot + '/vlib/compress/brotli/brotli_msan.c'
 	if os.is_file(brotli_msan) { runtime_sources << brotli_msan }
@@ -704,9 +751,9 @@ fn native(repo string, work string, sysroot string, sdk string, arch string, var
 		'-Wl,--error-limit=0', '-Wl,-rpath-link,' + sysroot + '/usr/lib',
 		'-Wl,-rpath-link,' + sysroot + '/lib', work + '/vox.o', work + '/execinfo.o',
 		work + '/execute_capture.o', work + '/stbi.o', ...runtime_sources,
-		'-L' + graphics, '-Wl,-rpath-link,' + graphics, '-lEGL', '-lGLESv2',
+		'-L' + graphics + '/lib', '-Wl,-rpath-link,' + graphics + '/lib', '-lEGL', '-lGLESv2',
 		'-L' + sysroot + '/usr/lib', '-L' + sysroot + '/lib', '-lharfbuzz', '-lfontconfig', '-lfreetype',
-		'-licuuc', '-licui18n', '-lglib-2.0', '-lgobject-2.0', '-ljavascriptcoregtk-4.1',
+		'-licuuc', '-licui18n', '-lglib-2.0', '-lgobject-2.0', jsc_library,
 		'-lbrotlidec', '-lbrotlicommon', '-lssl', '-lcrypto', '-lcurl', '-lwebp',
 		'-lwebpdemux', '-ljpeg', '-lz', '-lpthread', '-lm', '-o', work + '/vox'])!)
 }

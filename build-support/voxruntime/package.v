@@ -45,26 +45,39 @@ pub fn closure(source string, destination string, guest string, roots []string, 
 	}
 }
 
-pub fn package(repo string, vox string, work string, sdk string, arch string, staging string) ! {
+pub fn package(repo string, vox string, work string, sdk string, arch string, staging string, fonts_source string, packaged bool) ! {
 	private := staging + '/usr/libexec/vinix-vox/root'
 	if os.exists(private) {
 		os.rmdir_all(private)!
 	}
-	roots := [work + '/glvnd', work + '/sysroot', sdk]
-	mut copied := map[string]bool{}
-	closure(work + '/vox', private + '/usr/bin/vox', private, roots, mut copied)!
-	loader := '/lib/ld-musl-${arch}.so.1'
-	copy_file(sdk + loader, private + loader)!
+	if packaged {
+		copy_file(work + '/vox', private + '/usr/bin/vox')!
+	} else {
+		roots := [work + '/glvnd', work + '/sysroot', sdk]
+		mut copied := map[string]bool{}
+		closure(work + '/vox', private + '/usr/bin/vox', private, roots, mut copied)!
+		loader := '/lib/ld-musl-${arch}.so.1'
+		copy_file(sdk + loader, private + loader)!
+		copy_file(work + '/sysroot/etc/fonts/fonts.conf', private + '/etc/fonts/fonts.conf')!
+		certificates := '/etc/ssl/certs/ca-certificates.crt'
+		copy_file(sdk + certificates, private + certificates)!
+	}
 	copy_file(work + '/launcher', staging + '/usr/bin/vox')!
-	copy_file(work + '/sysroot/etc/fonts/fonts.conf', private + '/etc/fonts/fonts.conf')!
-	certificates := '/etc/ssl/certs/ca-certificates.crt'
-	copy_file(sdk + certificates, private + certificates)!
 	fonts := private + '/usr/share/fonts/vinix'
 	for name in ['Roboto-Regular.ttf', 'Roboto-Bold.ttf', 'Roboto-Italic.ttf', 'Roboto-BoldItalic.ttf',
 		'RobotoMono-Regular.ttf', 'RobotoMono-Bold.ttf', 'Roboto-OFL.txt', 'RobotoMono-OFL.txt'] {
-		copy_file(repo + '/third_party/ui2/assets/fonts/' + name, fonts + '/' + name)!
+		copy_file(fonts_source + '/' + name, fonts + '/' + name)!
 	}
-	copy_file(repo + '/build-support/vox/fonts.conf', private + '/etc/fonts/vox.conf')!
+	font_config := repo + '/build-support/vox/fonts.conf'
+	font_config_target := private + '/etc/fonts/vox.conf'
+	if packaged {
+		config := os.read_file(font_config)!.replace('>fonts.conf</include>',
+			'>/etc/fonts/fonts.conf</include>\n  <dir>/usr/libexec/vinix-vox/root/usr/share/fonts/vinix</dir>')
+		os.mkdir_all(os.dir(font_config_target))!
+		os.write_file(font_config_target, config)!
+	} else {
+		copy_file(font_config, font_config_target)!
+	}
 	resources := {
 		'adblock/engine.snapshot.bin':        'adblock.snapshot.bin'
 		'adblock/engine.snapshot.json.gz':    'adblock.engine.snapshot.json.gz'
