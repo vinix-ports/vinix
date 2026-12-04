@@ -894,6 +894,13 @@ fn load_program_image(execve bool, dir &fs.VFSNode, mut image ExecImage, prog_mo
 	fs.check_exec_access(image.target)?
 	gpu_exec_trace(trace_gpu, 'validated executable permissions')
 	image.access.acquire(prog, true)?
+	// Pin one metadata snapshot while the executable text is held.
+	prog.l.acquire()
+	executable_mode := prog.stat.mode
+	executable_owner := prog.stat.uid
+	executable_group := prog.stat.gid
+	prog.l.release()
+	setid_mount := (if description_mount { fs.raw_mount_flags(prog_mount) } else { fs.mount_flags(prog_mount) }) & fs.ms_nosuid == 0
 	allow_wx := envp.contains('VINIX_ALLOW_WX=1')
 	if allow_wx && !fs.wx_exec_allowed(prog_mount, description_mount) {
 		errno.set(errno.eperm)
@@ -1139,14 +1146,14 @@ fn load_program_image(execve bool, dir &fs.VFSNode, mut image ExecImage, prog_mo
 		return process
 	}
 	return load_native_program_image(execve, mut image, prog_mount, path, argv, envp,
-		stdin_path, stdout_path, stderr_path, allow_wx)
+		stdin_path, stdout_path, stderr_path, allow_wx, executable_mode, executable_owner, executable_group, setid_mount)
 }
 
 // Interpreter recursion must not retain the native loader's large frame.
 @[noinline]
 fn load_native_program_image(execve bool, mut image ExecImage, prog_mount &lib.MountContext,
 	path string, argv []string, envp []string, stdin_path string, stdout_path string,
-	stderr_path string, allow_wx bool) ?&proc.Process {
+	stderr_path string, allow_wx bool, executable_mode u32, executable_owner u32, executable_group u32, setid_mount bool) ?&proc.Process {
 	trace_gpu := execve && path == gpu_desktop_executable
 	// personality(ADDR_NO_RANDOMIZE) in the exec'ing thread fixes the new layout.
 	randomize := proc.exec_randomizes()
@@ -1410,6 +1417,7 @@ fn load_native_program_image(execve bool, mut image ExecImage, prog_mount &lib.M
 		proc.forget_cgroup_memory_locked(mut curr_process)
 		curr_process.pagemap = new_pagemap
  map_transferred = true
+		proc.install_executable_ids_locked(mut curr_process, executable_mode, executable_owner, executable_group, setid_mount)
 		proc.dumpability_after_exec(mut curr_process)
 		proc.unlock_table()
 
@@ -1432,7 +1440,7 @@ fn load_native_program_image(execve bool, mut image ExecImage, prog_mount &lib.M
 		// The replacement mappings now own their inode references, and the
 		// executable node is recorded before its final descriptor goes.
 		release_exec_descriptor(mut t)
-		curr_process.allow_wx = allow_wx
+		curr_process.allow_wx = allow_wx && !proc.secure_loader_required(curr_process)
 		curr_process.sigreturn_page = sigreturn_page
 		// Frames the old program was given must not return into the new one.
 		curr_process.sigcookie = proc.new_sigcookie()
