@@ -76,11 +76,20 @@ fn boot(args []string) ! {
 		'unix:' + output + '/monitor.sock,server=on,wait=off', '-serial', 'file:' + log, '-no-reboot'], output)!
 	text := os.read_file(log)!
 	lines := text.split_into_lines().map(it.trim_space())
-	if 'VINIX EXEC CREDENTIALS PASS' !in lines || lines.filter(it.starts_with('VINIX EXEC CASE ')).len != 13
-		|| text.contains('KERNEL PANIC') || text.contains('VINIX EXEC CREDENTIALS FAIL') {
+	range_fixture := os.getenv('VINIX_EXEC_FIXTURE') == 'close-range'
+	passed := if range_fixture {
+		'VINIX CLOSE RANGE PASS' in lines && lines.filter(it.starts_with('VINIX CLOSE RANGE CASE ')).len == 3
+	} else {
+		'VINIX EXEC CREDENTIALS PASS' in lines && lines.filter(it.starts_with('VINIX EXEC CASE ')).len == 13
+	}
+	if !passed || text.contains('KERNEL PANIC') || text.contains('VINIX EXEC CREDENTIALS FAIL') {
 		return error('actual Vinix executable credential qualification failed: ' + log)
 	}
-	println('All 13 actual Vinix executable credential cases passed: ' + log)
+	println(if range_fixture {
+		'All native descriptor range cases passed: ' + log
+	} else {
+		'All 13 actual Vinix executable credential cases passed: ' + log
+	})
 }
 
 fn main() {

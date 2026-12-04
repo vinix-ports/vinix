@@ -30,6 +30,7 @@ pub const f_getfl = 3
 pub const f_setfl = 4
 
 // close_range(2) flags.
+pub const close_range_unshare = u32(1) << 1
 pub const close_range_cloexec = u32(1) << 2
 pub const f_add_seals = 1033
 pub const f_get_seals = 1034
@@ -1203,11 +1204,21 @@ pub fn syscall_dup3(_ voidptr, oldfdnum int, newfdnum int, flags int) (u64, u64)
 // it close-on-exec when CLOSE_RANGE_CLOEXEC is given. Used by libcs and daemons
 // to shed inherited descriptors without walking /proc.
 pub fn syscall_close_range(_ voidptr, first u32, last u32, flags u32) (u64, u64) {
-	if first > last || flags & ~u32(close_range_cloexec) != 0 {
+	if first > last || flags & ~u32(close_range_unshare | close_range_cloexec) != 0 {
 		return errno.err, errno.einval
 	}
 
 	mut process := proc.current_thread().process
+	if flags & close_range_unshare != 0 {
+		// Separate processes cannot share a descriptor table: clone rejects
+		// CLONE_FILES without CLONE_THREAD. A lone thread therefore already
+		// owns the private table requested here, as in a PAM fork child.
+		// Splitting an actually shared thread table is not implemented.
+		process.threads_lock.acquire()
+		private := process.threads.len == 1
+		process.threads_lock.release()
+		if !private { return errno.err, errno.enotsup }
+	}
 
 	// No further than the table reaches; it only grows, and a descriptor
 	// made past its end while this runs is not one it was asked to close.
