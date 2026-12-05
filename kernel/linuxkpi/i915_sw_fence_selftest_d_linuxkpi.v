@@ -554,7 +554,11 @@ fn swf_timed(expire bool) bool {
 	swf_commit(0)
 	if expire {
 		start := swf_clock.nanoseconds()
-		for C.vinix_linuxkpi_swf_state(swf_node(0), 3) != 1 {
+		// Original Linux publishes done before invoking FENCE_FREE. A remote
+		// timer can expose done while that final callback is still pending.
+		// Wait for its notification too; exact counts are checked below.
+		for C.vinix_linuxkpi_swf_state(swf_node(0), 3) != 1
+			|| katomic.load(&swf_test_ledger.frees[0]) == 0 {
 			if swf_clock.nanoseconds() - start >= dmafence_test_timeout_ns { return false }
 			sched.reschedule()
 		}
@@ -737,6 +741,9 @@ fn i915_sw_fence_native_selftest() bool {
 	if cpu_locals.len < 4 || cpu_locals.len > 64 || C.vinix_linuxkpi_swf_bytes(0) != 40
 		|| C.vinix_linuxkpi_swf_bytes(1) != 40 || C.vinix_linuxkpi_swf_bytes(2) != 32
 		|| C.vinix_linuxkpi_swf_bytes(3) != 128 {
+		C.kprintf(c'linuxkpi: i915 software fence initial ABI gate failed cpus=%d sizes=%u,%u,%u,%u expected=40,40,32,128\n',
+			i32(cpu_locals.len), C.vinix_linuxkpi_swf_bytes(0), C.vinix_linuxkpi_swf_bytes(1),
+			C.vinix_linuxkpi_swf_bytes(2), C.vinix_linuxkpi_swf_bytes(3))
 		return false
 	}
 	for round in 0 .. 3 {
@@ -759,5 +766,9 @@ fn i915_sw_fence_native_selftest() bool {
 		}
 	}
 	C.kprintf(c'linuxkpi: i915 software fence fourth lifecycle free-byte baseline=%llu after=%llu heap_equal=%u\n', free_before, free_after, u32(equal))
-	return free_before == free_after && equal && katomic.load(&swf_test_ledger.failures) == 0
+	failures := katomic.load(&swf_test_ledger.failures)
+	if failures != 0 {
+		C.kprintf(c'linuxkpi: i915 software fence lifecycle failure mask=0x%x\n', failures)
+	}
+	return free_before == free_after && equal && failures == 0
 }

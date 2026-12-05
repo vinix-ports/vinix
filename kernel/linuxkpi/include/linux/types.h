@@ -20,6 +20,9 @@ typedef __kernel_dev_t dev_t;
 typedef unsigned short umode_t;
 typedef unsigned int gfp_t;
 typedef unsigned int __bitwise slab_flags_t;
+/* Original Linux 6.6 filesystem scalar types pulled in by netdevice users. */
+typedef unsigned int __bitwise fmode_t;
+typedef u64 sector_t;
 #define pgoff_t unsigned long
 typedef u64 phys_addr_t;
 typedef u64 dma_addr_t;
@@ -40,12 +43,18 @@ typedef unsigned long ulong;
 #ifndef VINIX_LINUXKPI_HOST_TEST
 typedef unsigned int u_int;
 typedef __kernel_pid_t pid_t;
+typedef __kernel_key_t key_t;
+typedef __kernel_fd_set fd_set;
+typedef __kernel_timer_t timer_t;
+typedef __kernel_mqd_t mqd_t;
 typedef __kernel_clockid_t clockid_t;
 typedef __kernel_clock_t clock_t;
 typedef __kernel_uid32_t uid_t;
 typedef __kernel_gid32_t gid_t;
 typedef __kernel_mode_t mode_t;
 typedef __kernel_off_t off_t;
+typedef __kernel_ulong_t ino_t;
+typedef u64 blkcnt_t;
 #endif
 struct callback_head {
     struct callback_head *next;
@@ -62,4 +71,7 @@ typedef int (*cmp_r_func_t)(const void *, const void *, const void *);
 typedef int (*cmp_func_t)(const void *, const void *);
 typedef struct { int counter; } atomic_t;
 typedef struct { s64 counter; } atomic64_t;
+/* Original Linux 6.6.157 RCU reference record, used by dst_entry. */
+typedef struct { atomic_t refcnt; } rcuref_t;
+#define RCUREF_INIT(i) { .refcnt = ATOMIC_INIT(i - 1) }
 #endif

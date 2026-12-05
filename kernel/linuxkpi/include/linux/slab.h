@@ -4,7 +4,10 @@
 #include <linux/types.h>
 /* Use the actual upstream flag definitions, including their numeric values. */
 #include <linux/gfp_types.h>
+#include <linux/instruction_pointer.h>
+#include <linux/numa.h>
 struct kmem_cache;
+struct list_lru;
 
 /* Linux 6.6.157 flag values. Disabled diagnostic/accounting facilities use
  * exactly the conditional definitions from that version; native caches
@@ -61,6 +64,8 @@ struct kmem_cache *kmem_cache_create(const char *, unsigned int, unsigned int,
 void kmem_cache_destroy(struct kmem_cache *);
 int kmem_cache_shrink(struct kmem_cache *);
 void *kmem_cache_alloc(struct kmem_cache *, gfp_t) __must_check;
+/* Original declaration: LRU allocation needs its own native owner. */
+void *kmem_cache_alloc_lru(struct kmem_cache *, struct list_lru *, gfp_t);
 void kmem_cache_free(struct kmem_cache *, void *);
 unsigned int kmem_cache_size(struct kmem_cache *);
 #define KMEM_CACHE(__struct, __flags) \
@@ -71,6 +76,14 @@ void *kmem_cache_zalloc(struct kmem_cache *, gfp_t);
 #define ZERO_SIZE_PTR ((void *)16UL)
 #include <vinix/integer_policy.h>
 void *kmalloc(size_t, gfp_t) __must_check;
+/* Preserve the original caller/node boundary for allocation provenance. */
+void *__kmalloc_node_track_caller(size_t, gfp_t, int, unsigned long);
+#define kmalloc_node_track_caller(size, flags, node) \
+    __kmalloc_node_track_caller(size, flags, node, _RET_IP_)
+#define kmalloc_track_caller(size, flags) \
+    __kmalloc_node_track_caller(size, flags, NUMA_NO_NODE, _RET_IP_)
+/* Original virtual-or-physical allocation API; no kmalloc-only alias. */
+void *kvmalloc(size_t size, gfp_t flags) __alloc_size(1);
 void *kzalloc(size_t, gfp_t) __must_check;
 void *kmalloc_array(size_t, size_t, gfp_t) __must_check;
 void *kcalloc(size_t, size_t, gfp_t) __must_check;
